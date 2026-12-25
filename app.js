@@ -415,7 +415,8 @@ function normalizeItem(raw) {
     y: typeof raw.y === "number" ? raw.y : 60,
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
-    repoUpdatedAt: raw.repoUpdatedAt || ""
+    repoUpdatedAt: raw.repoUpdatedAt || "",
+    repoWhatsNew: raw.repoWhatsNew || ""
   };
 }
 
@@ -542,6 +543,27 @@ async function fetchGithubReadmeImage(owner, repo, branch) {
   return "";
 }
 
+async function fetchGithubWhatsNew(owner, repo) {
+  try {
+    const rel = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`);
+    if (rel.ok) {
+      const r = await rel.json();
+      const label = [r.tag_name, r.name].filter(Boolean).join(" — ");
+      if (label) return label.slice(0, 120);
+    }
+  } catch { /* fallback to latest commit */ }
+  try {
+    const com = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?per_page=1`);
+    if (com.ok) {
+      const list = await com.json();
+      const msg = list?.[0]?.commit?.message || "";
+      const firstLine = msg.split(/\r?\n/)[0].trim();
+      if (firstLine) return firstLine.slice(0, 120);
+    }
+  } catch { /* ignore */ }
+  return "";
+}
+
 async function enrichMetadata(item) {
   const gh = parseGitHubRepo(item.url);
   if (gh) {
@@ -555,6 +577,8 @@ async function enrichMetadata(item) {
         item.stars = typeof d.stargazers_count === "number" ? d.stargazers_count : item.stars;
         item.language = d.language || item.language;
         item.repoUpdatedAt = d.pushed_at || d.updated_at || item.repoUpdatedAt || "";
+        const whatsNew = await fetchGithubWhatsNew(gh.owner, gh.repo);
+        if (whatsNew) item.repoWhatsNew = whatsNew;
         item.license = spdx === "NOASSERTION" ? "Unknown" : spdx;
         item.commercial = classifyCommercial(item.license, null);
         item.color = defaultColorFor(item.commercial);
@@ -1310,6 +1334,7 @@ function renderList() {
         <td>${item.stars !== null ? item.stars.toLocaleString() : "—"}</td>
         <td>${item.tags.map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join(" ")}</td>
         <td>${item.repoUpdatedAt ? formatDate(item.repoUpdatedAt) : "—"}</td>
+        <td class="whats-new-cell" title="${escapeHtml(item.repoWhatsNew || "")}">${item.repoWhatsNew ? escapeHtml(item.repoWhatsNew) : "—"}</td>
         <td>${formatDate(item.updatedAt)}</td>
         <td>
           <div class="row-actions">
@@ -1320,7 +1345,7 @@ function renderList() {
         </td>
       </tr>
     `;
-  }).join("") || `<tr><td colspan="12" style="text-align:center;color:var(--muted);padding:28px;">No links match your filters.</td></tr>`;
+  }).join("") || `<tr><td colspan="13" style="text-align:center;color:var(--muted);padding:28px;">No links match your filters.</td></tr>`;
 }
 
 function renderAll(animate = false) {
@@ -1655,7 +1680,7 @@ async function initData() {
   // Upgrade previously saved X links off the fallback iframe, and check GitHub repos for README hero images.
   const stale = state.items.filter(it =>
     (parseXStatus(it.url) && !it.xFetched && (!it.media || !it.media.length)) ||
-    (parseGitHubRepo(it.url) && (!it.repoUpdatedAt || (!it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com")))))
+    (parseGitHubRepo(it.url) && (!it.repoUpdatedAt || !it.repoWhatsNew || (!it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com")))))
   );
   if (stale.length) {
     let upgraded = false;
@@ -1671,6 +1696,10 @@ async function initData() {
               if (it.repoUpdatedAt) upgraded = true;
             }
           } catch { /* ignore */ }
+        }
+        if (!it.repoWhatsNew) {
+          const wn = await fetchGithubWhatsNew(gh.owner, gh.repo);
+          if (wn) { it.repoWhatsNew = wn; upgraded = true; }
         }
         if (!it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com"))) {
           const img = await fetchGithubReadmeImage(gh.owner, gh.repo, "HEAD");
