@@ -36,6 +36,14 @@ const state = {
   panY: 30,
   snap: true,
   theme: "dark",
+  listSize: 56,
+  appearance: {
+    canvasBg: "",
+    cardBg: "",
+    gridColor: "",
+    gridAlpha: null
+  },
+  callUrl: "",
   selectedIds: new Set(),
   filters: {
     search: "",
@@ -80,7 +88,34 @@ const el = {
   btnFit: document.getElementById("btn-fit"),
   btnSnap: document.getElementById("btn-snap"),
   btnThemeToggle: document.getElementById("btn-theme-toggle"),
+  btnStyleModal: document.getElementById("btn-settings-modal"),
+  btnCollabModal: document.getElementById("btn-collab-modal"),
   btnSyncModal: document.getElementById("btn-sync-modal"),
+  styleModal: document.getElementById("style-modal"),
+  btnCloseStyleModal: document.getElementById("btn-close-style-modal"),
+  styleCanvasBg: document.getElementById("style-canvas-bg"),
+  btnResetCanvasBg: document.getElementById("btn-reset-canvas-bg"),
+  styleCardBg: document.getElementById("style-card-bg"),
+  btnResetGlobalCardBg: document.getElementById("btn-reset-global-card-bg"),
+  styleGridColor: document.getElementById("style-grid-color"),
+  styleGridAlpha: document.getElementById("style-grid-alpha"),
+  styleGridAlphaVal: document.getElementById("style-grid-alpha-val"),
+  btnResetGridStyle: document.getElementById("btn-reset-grid-style"),
+  collabModal: document.getElementById("collab-modal"),
+  btnCloseCollabModal: document.getElementById("btn-close-collab-modal"),
+  collabCallUrl: document.getElementById("collab-call-url"),
+  btnCopyRoomLink: document.getElementById("btn-copy-room-link"),
+  btnOpenCall: document.getElementById("btn-open-call"),
+  btnCollabPull: document.getElementById("btn-collab-pull"),
+  collabFeedback: document.getElementById("collab-feedback"),
+  selectionBar: document.getElementById("selection-bar"),
+  selectionCount: document.getElementById("selection-count"),
+  btnGroupSelected: document.getElementById("btn-group-selected"),
+  btnSelFront: document.getElementById("btn-sel-front"),
+  btnSelBack: document.getElementById("btn-sel-back"),
+  btnSelDelete: document.getElementById("btn-sel-delete"),
+  listSizeSlider: document.getElementById("list-size-slider"),
+  listSizeReadout: document.getElementById("list-size-readout"),
   licensePills: document.getElementById("license-pills"),
   filterCategory: document.getElementById("filter-category"),
   filterSource: document.getElementById("filter-source"),
@@ -117,6 +152,10 @@ const el = {
   inpCommercial: document.getElementById("inp-commercial"),
   inpTags: document.getElementById("inp-tags"),
   inpNotes: document.getElementById("inp-notes"),
+  inpCardBg: document.getElementById("inp-card-bg"),
+  btnResetCardBg: document.getElementById("btn-reset-card-bg"),
+  btnSendBack: document.getElementById("btn-send-back"),
+  btnBringFront: document.getElementById("btn-bring-front"),
   catSuggestions: document.getElementById("category-suggestions"),
   inspectorMeta: document.getElementById("inspector-meta"),
   btnRefreshMeta: document.getElementById("btn-refresh-meta"),
@@ -303,7 +342,10 @@ function saveLocal() {
       panX: state.panX,
       panY: state.panY,
       snap: state.snap,
-      theme: state.theme
+      theme: state.theme,
+      listSize: state.listSize,
+      appearance: state.appearance,
+      callUrl: state.callUrl
     }));
   } catch (err) {
     console.warn("localStorage save failed:", err);
@@ -367,10 +409,13 @@ function normalizeItem(raw) {
     readmeChecked: !!raw.readmeChecked,
     favicon: raw.favicon || faviconFor(source),
     color: raw.color || defaultColorFor(commercial),
+    cardBg: typeof raw.cardBg === "string" ? raw.cardBg : "",
+    z: typeof raw.z === "number" && Number.isFinite(raw.z) ? Math.round(raw.z) : 0,
     x: typeof raw.x === "number" ? raw.x : 60,
     y: typeof raw.y === "number" ? raw.y : 60,
     createdAt: raw.createdAt || new Date().toISOString(),
-    updatedAt: raw.updatedAt || new Date().toISOString()
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    repoUpdatedAt: raw.repoUpdatedAt || ""
   };
 }
 
@@ -509,6 +554,7 @@ async function enrichMetadata(item) {
         item.notes = d.description || item.notes;
         item.stars = typeof d.stargazers_count === "number" ? d.stargazers_count : item.stars;
         item.language = d.language || item.language;
+        item.repoUpdatedAt = d.pushed_at || d.updated_at || item.repoUpdatedAt || "";
         item.license = spdx === "NOASSERTION" ? "Unknown" : spdx;
         item.commercial = classifyCommercial(item.license, null);
         item.color = defaultColorFor(item.commercial);
@@ -807,21 +853,48 @@ function groupKeyFor(item, mode) {
   }
 }
 
+function measureCardSize(item) {
+  const node = el.cardsLayer?.querySelector(`.link-card[data-id="${CSS.escape(item.id)}"]`);
+  if (node && node.offsetWidth > 0 && node.offsetHeight > 0) {
+    return { w: node.offsetWidth, h: node.offsetHeight };
+  }
+  if (parseXStatus(item.url)) return { w: 396, h: item.media?.length ? 410 : (item.xFetched ? 260 : 480) };
+  if (parseYouTubeId(item.url)) return { w: 340, h: 350 };
+  if (item.media?.length || item.thumbnail) return { w: CARD_WIDTH, h: 310 };
+  return { w: CARD_WIDTH, h: CARD_EST_HEIGHT };
+}
+
 function applyAutoLayout(mode) {
   const items = state.items;
   if (!items.length) return;
   pushUndo();
 
+  const sizes = new Map(items.map(it => [it.id, measureCardSize(it)]));
+
   if (mode === "grid") {
     const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(items.length))));
-    const gapX = 24;
-    const gapY = 24;
+    const gapX = 28;
+    const gapY = 28;
     const sorted = [...items].sort((a, b) => a.title.localeCompare(b.title));
+    const colWidths = new Array(cols).fill(CARD_WIDTH);
+    const rows = Math.ceil(sorted.length / cols);
+    const rowHeights = new Array(rows).fill(CARD_EST_HEIGHT);
     sorted.forEach((item, idx) => {
+      const sz = sizes.get(item.id);
       const col = idx % cols;
       const row = Math.floor(idx / cols);
-      item.x = 60 + col * (CARD_WIDTH + gapX);
-      item.y = 60 + row * (CARD_EST_HEIGHT + gapY);
+      colWidths[col] = Math.max(colWidths[col], sz.w);
+      rowHeights[row] = Math.max(rowHeights[row], sz.h);
+    });
+    const colX = [];
+    let accX = 60;
+    for (let c = 0; c < cols; ++c) { colX.push(accX); accX += colWidths[c] + gapX; }
+    const rowY = [];
+    let accY = 60;
+    for (let r = 0; r < rows; ++r) { rowY.push(accY); accY += rowHeights[r] + gapY; }
+    sorted.forEach((item, idx) => {
+      item.x = snapCoord(colX[idx % cols]);
+      item.y = snapCoord(rowY[Math.floor(idx / cols)]);
     });
     state.clusters = [];
   } else {
@@ -836,12 +909,12 @@ function applyAutoLayout(mode) {
     );
 
     const newClusters = [];
-    const maxRowWidth = Math.max(1060, el.viewport.clientWidth / Math.max(state.zoom, 0.7));
-    const padX = 24;
-    const padTop = 30;
-    const padBottom = 24;
-    const gapX = 22;
-    const gapY = 22;
+    const maxRowWidth = Math.max(1240, el.viewport.clientWidth / Math.max(state.zoom, 0.7));
+    const padX = 28;
+    const padTop = 44;
+    const padBottom = 28;
+    const gapX = 28;
+    const gapY = 28;
     let cursorX = 50;
     let cursorY = 60;
     let rowHeight = 0;
@@ -850,20 +923,38 @@ function applyAutoLayout(mode) {
       g.items.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.title.localeCompare(b.title));
       const cols = g.items.length <= 1 ? 1 : (g.items.length <= 4 ? 2 : 3);
       const rows = Math.ceil(g.items.length / cols);
-      const cw = padX * 2 + cols * CARD_WIDTH + (cols - 1) * gapX;
-      const ch = padTop + padBottom + rows * CARD_EST_HEIGHT + (rows - 1) * gapY;
+      const colWidths = new Array(cols).fill(CARD_WIDTH);
+      const rowHeights = new Array(rows).fill(CARD_EST_HEIGHT);
+      g.items.forEach((item, idx) => {
+        const sz = sizes.get(item.id);
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        colWidths[c] = Math.max(colWidths[c], sz.w);
+        rowHeights[r] = Math.max(rowHeights[r], sz.h);
+      });
+      const innerW = colWidths.reduce((s, w) => s + w, 0) + (cols - 1) * gapX;
+      const innerH = rowHeights.reduce((s, h) => s + h, 0) + (rows - 1) * gapY;
+      const cw = padX * 2 + innerW;
+      const ch = padTop + padBottom + innerH;
 
       if (cursorX > 50 && cursorX + cw > maxRowWidth) {
         cursorX = 50;
-        cursorY += rowHeight + 48;
+        cursorY += rowHeight + 56;
         rowHeight = 0;
       }
+
+      const colOffsets = [];
+      let ox = 0;
+      for (let c = 0; c < cols; ++c) { colOffsets.push(ox); ox += colWidths[c] + gapX; }
+      const rowOffsets = [];
+      let oy = 0;
+      for (let r = 0; r < rows; ++r) { rowOffsets.push(oy); oy += rowHeights[r] + gapY; }
 
       g.items.forEach((item, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
-        item.x = cursorX + padX + c * (CARD_WIDTH + gapX);
-        item.y = cursorY + padTop + r * (CARD_EST_HEIGHT + gapY);
+        item.x = cursorX + padX + colOffsets[c];
+        item.y = cursorY + padTop + rowOffsets[r];
       });
 
       const color = mode === "license" ? g.color : CLUSTER_COLORS[gi % CLUSTER_COLORS.length];
@@ -876,7 +967,7 @@ function applyAutoLayout(mode) {
         w: cw,
         h: ch
       });
-      cursorX += cw + 40;
+      cursorX += cw + 48;
       rowHeight = Math.max(rowHeight, ch);
     });
     state.clusters = newClusters;
@@ -885,10 +976,112 @@ function applyAutoLayout(mode) {
   markDirtyAndSave();
   renderAll(true);
   fitView();
-  showToast(`Organized by ${mode}`);
+  showToast(`Organized by ${mode} without overlap`);
 }
 
 // --- Rendering ---
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return "";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
+function applyAppearance() {
+  const root = document.documentElement;
+  const ap = state.appearance || {};
+  const isLight = state.theme === "light";
+  const defaultCanvasBg = isLight ? "#f1f5f9" : "#0f1217";
+  const defaultCardBg = isLight ? "#ffffff" : "#171b23";
+  const defaultGridHex = isLight ? "#0f172a" : "#94a3b8";
+  const defaultGridAlpha = isLight ? 0.18 : 0.24;
+
+  if (ap.canvasBg) root.style.setProperty("--canvas-bg", ap.canvasBg);
+  else root.style.removeProperty("--canvas-bg");
+
+  if (ap.cardBg) root.style.setProperty("--card-bg", ap.cardBg);
+  else root.style.removeProperty("--card-bg");
+
+  const gridHex = ap.gridColor || defaultGridHex;
+  const gridAlpha = (typeof ap.gridAlpha === "number" && Number.isFinite(ap.gridAlpha))
+    ? Math.max(0, Math.min(1, ap.gridAlpha))
+    : defaultGridAlpha;
+
+  if (el.gridBg) {
+    if (gridAlpha <= 0) {
+      el.gridBg.hidden = true;
+    } else {
+      el.gridBg.hidden = false;
+      const rgba = hexToRgba(gridHex, gridAlpha);
+      if (rgba) root.style.setProperty("--grid-dot", rgba);
+    }
+  }
+
+  if (el.styleCanvasBg) el.styleCanvasBg.value = ap.canvasBg || defaultCanvasBg;
+  if (el.styleCardBg) el.styleCardBg.value = ap.cardBg || defaultCardBg;
+  if (el.styleGridColor) el.styleGridColor.value = gridHex;
+  if (el.styleGridAlpha) el.styleGridAlpha.value = String(gridAlpha);
+  if (el.styleGridAlphaVal) el.styleGridAlphaVal.textContent = `${Math.round(gridAlpha * 100)}%`;
+}
+
+function updateSelectionBar() {
+  if (!el.selectionBar) return;
+  const count = state.selectedIds.size;
+  el.selectionBar.hidden = !(state.viewMode === "canvas" && count >= 2);
+  if (el.selectionCount) el.selectionCount.textContent = `${count} selected`;
+}
+
+function shiftSelectedLayer(dir) {
+  if (!state.selectedIds.size) return;
+  pushUndo();
+  const zVals = state.items.map(i => i.z || 0);
+  const minZ = zVals.length ? Math.min(...zVals) : 0;
+  const maxZ = zVals.length ? Math.max(...zVals) : 0;
+  for (const id of state.selectedIds) {
+    const it = state.items.find(x => x.id === id);
+    if (!it) continue;
+    it.z = dir === "front" ? maxZ + 1 : minZ - 1;
+  }
+  markDirtyAndSave();
+  renderCanvas(false);
+  openInspectorForSelection();
+  showToast(dir === "front" ? "Brought to front" : "Sent to back");
+}
+
+function createGroupFromSelection() {
+  const chosen = state.items.filter(it => state.selectedIds.has(it.id));
+  if (!chosen.length) return;
+  const name = window.prompt("Group name:", `Group ${state.clusters.length + 1}`);
+  if (name === null) return;
+  pushUndo();
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const it of chosen) {
+    const sz = measureCardSize(it);
+    minX = Math.min(minX, it.x);
+    minY = Math.min(minY, it.y);
+    maxX = Math.max(maxX, it.x + sz.w);
+    maxY = Math.max(maxY, it.y + sz.h);
+  }
+  const padX = 24;
+  const padTop = 40;
+  const padBottom = 24;
+  const color = CLUSTER_COLORS[state.clusters.length % CLUSTER_COLORS.length];
+  state.clusters.push({
+    id: "cluster-" + Date.now().toString(36),
+    title: name.trim() || `Group ${state.clusters.length + 1}`,
+    color,
+    x: snapCoord(minX - padX),
+    y: snapCoord(minY - padTop),
+    w: Math.max(220, snapCoord((maxX - minX) + padX * 2)),
+    h: Math.max(160, snapCoord((maxY - minY) + padTop + padBottom))
+  });
+  markDirtyAndSave();
+  renderCanvas(false);
+  showToast("Created group frame");
+}
+
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = state.theme;
@@ -901,6 +1094,7 @@ function applyTheme(theme) {
     if (sun) sun.hidden = isLight;
     if (moon) moon.hidden = !isLight;
   }
+  applyAppearance();
   drawMinimap();
 }
 
@@ -921,11 +1115,13 @@ function applyTransform() {
 
 function renderClusters() {
   el.clustersLayer.innerHTML = state.clusters.map(c => `
-    <div class="cluster-frame" style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;border-color:${escapeHtml(c.color)}55;background:${escapeHtml(c.color)}0d;">
-      <div class="cluster-header" style="border-color:${escapeHtml(c.color)}66;">
+    <div class="cluster-frame" data-cluster-id="${escapeHtml(c.id)}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;border-color:${escapeHtml(c.color)}66;background:${escapeHtml(c.color)}12;">
+      <div class="cluster-header" data-cluster-drag="${escapeHtml(c.id)}" style="border-color:${escapeHtml(c.color)}88;">
         <span class="cluster-dot" style="background:${escapeHtml(c.color)};"></span>
-        <span>${escapeHtml(c.title)}</span>
+        <button type="button" class="cluster-title-btn" data-cluster-rename="${escapeHtml(c.id)}" title="Drag to move group &amp; its cards · Double-click to rename">${escapeHtml(c.title)}</button>
+        <button type="button" class="cluster-ungroup-btn" data-cluster-ungroup="${escapeHtml(c.id)}" title="Remove group frame (keeps cards)">&times;</button>
       </div>
+      <div class="cluster-resize-handle" data-cluster-resize="${escapeHtml(c.id)}" title="Drag to resize group"></div>
     </div>
   `).join("");
 }
@@ -980,10 +1176,12 @@ function renderCanvas(animate = false) {
     const tagsHtml = item.tags.length
       ? `<div class="card-tags">${item.tags.slice(0, 5).map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join("")}</div>`
       : "";
+    const cardBgStyle = item.cardBg ? `background:${escapeHtml(item.cardBg)};` : "";
+    const zStyle = `z-index:${(item.z || 0) + 1};`;
     return `
       <article class="link-card${isXCard ? " x-card" : ""}${isYtCard ? " yt-card" : ""}${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}${animate ? " animating" : ""}"
         data-id="${escapeHtml(item.id)}"
-        style="left:${item.x}px;top:${item.y}px;--card-accent:${escapeHtml(item.color)};">
+        style="left:${item.x}px;top:${item.y}px;--card-accent:${escapeHtml(item.color)};${cardBgStyle}${zStyle}">
         <div class="card-drag-handle" title="Drag to move card"></div>
         ${mediaHtml}
         <div class="card-head">
@@ -1014,7 +1212,41 @@ function renderCanvas(animate = false) {
       el.cardsLayer.querySelectorAll(".link-card.animating").forEach(n => n.classList.remove("animating"));
     }, 320);
   }
+  updateSelectionBar();
   applyTransform();
+}
+
+function buildItemMediaHtml(item, forList = false) {
+  const ytId = parseYouTubeId(item.url);
+  if (ytId) {
+    const thumb = item.thumbnail || `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/hqdefault.jpg`;
+    return `<button type="button" class="yt-facade" data-action="play-yt" data-yt-id="${escapeHtml(ytId)}" title="Play YouTube video inline" aria-label="Play YouTube video"><img src="${escapeHtml(thumb)}" alt="" loading="lazy" /><span class="yt-play-btn" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg></span></button>`;
+  }
+  if (Array.isArray(item.media) && item.media.length) {
+    const itemsHtml = item.media.slice(0, forList ? 1 : 4).map(m => {
+      const src = escapeHtml(safeMediaUrl(m.url));
+      if (!src) return "";
+      if (m.type === "video") {
+        const poster = safeMediaUrl(m.poster);
+        return `<video class="card-media-video" src="${src}"${poster ? ` poster="${escapeHtml(poster)}"` : ""} controls playsinline preload="metadata"></video>`;
+      }
+      if (m.type === "audio") {
+        return `<audio class="card-media-audio" src="${src}" controls preload="metadata"></audio>`;
+      }
+      return `<img class="card-media-img" src="${src}" alt="" loading="lazy" />`;
+    }).join("");
+    const multiCls = !forList && item.media.length > 1 && item.media.every(m => m.type === "photo") ? " multi" : "";
+    return `<div class="card-media${multiCls}">${itemsHtml}</div>`;
+  }
+  if (item.thumbnail) {
+    return `<img class="card-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />`;
+  }
+  const xFallback = parseXStatus(item.url);
+  if (xFallback && !item._fetchingMeta && !item.xFetched) {
+    const themeParam = state.theme === "light" ? "light" : "dark";
+    return `<iframe class="card-embed-frame" scrolling="no" allowtransparency="true" src="https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(xFallback.id)}&theme=${themeParam}&dnt=true" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
+  }
+  return "";
 }
 
 function renderList() {
@@ -1027,6 +1259,17 @@ function renderList() {
     return String(a[f] || "").localeCompare(String(b[f] || "")) * dir;
   });
 
+  const size = Math.max(44, Math.min(320, Number(state.listSize) || 56));
+  const showEmbed = size >= 140;
+  const thumbH = showEmbed ? Math.round(size * 0.78) : Math.max(28, size - 14);
+  const previewW = showEmbed ? Math.round(size * 1.45) : Math.round(thumbH * 1.55);
+  if (el.listView) {
+    el.listView.style.setProperty("--list-thumb-h", `${thumbH}px`);
+    el.listView.style.setProperty("--list-preview-w", `${previewW}px`);
+  }
+  if (el.listSizeSlider) el.listSizeSlider.value = String(size);
+  if (el.listSizeReadout) el.listSizeReadout.textContent = `${size}px`;
+
   document.querySelectorAll(".data-table th[data-sort]").forEach(th => {
     const ind = th.querySelector(".sort-ind");
     ind.textContent = th.dataset.sort === f ? (dir > 0 ? "▲" : "▼") : "";
@@ -1035,8 +1278,24 @@ function renderList() {
   el.listTbody.innerHTML = items.map(item => {
     const bCls = badgeClassFor(item);
     const sel = state.selectedIds.has(item.id) ? "selected" : "";
+    let previewHtml = "";
+    if (showEmbed) {
+      const embed = buildItemMediaHtml(item, true);
+      if (embed) previewHtml = `<div class="list-embed-wrap">${embed}</div>`;
+    }
+    if (!previewHtml) {
+      const thumbSrc = safeMediaUrl(item.thumbnail || item.media?.find(m => m.type === "photo")?.url || item.media?.find(m => m.poster)?.poster || "");
+      if (thumbSrc) {
+        previewHtml = `<img class="list-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy" />`;
+      } else if (item.favicon) {
+        previewHtml = `<div class="list-thumb-fallback"><img class="card-favicon" src="${escapeHtml(item.favicon)}" alt="" /></div>`;
+      } else {
+        previewHtml = `<div class="list-thumb-fallback"></div>`;
+      }
+    }
     return `
       <tr class="${sel}" data-id="${escapeHtml(item.id)}">
+        <td class="preview-cell">${previewHtml}</td>
         <td>
           <div class="table-title-cell">
             ${item.favicon ? `<img class="card-favicon" src="${escapeHtml(item.favicon)}" alt="" />` : ""}
@@ -1050,6 +1309,7 @@ function renderList() {
         <td>${escapeHtml(commercialLabel(item.commercial))}</td>
         <td>${item.stars !== null ? item.stars.toLocaleString() : "—"}</td>
         <td>${item.tags.map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join(" ")}</td>
+        <td>${item.repoUpdatedAt ? formatDate(item.repoUpdatedAt) : "—"}</td>
         <td>${formatDate(item.updatedAt)}</td>
         <td>
           <div class="row-actions">
@@ -1060,7 +1320,7 @@ function renderList() {
         </td>
       </tr>
     `;
-  }).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:28px;">No links match your filters.</td></tr>`;
+  }).join("") || `<tr><td colspan="12" style="text-align:center;color:var(--muted);padding:28px;">No links match your filters.</td></tr>`;
 }
 
 function renderAll(animate = false) {
@@ -1203,9 +1463,13 @@ function openInspectorForSelection() {
   el.inpCommercial.value = item.commercial;
   el.inpTags.value = item.tags.join(", ");
   el.inpNotes.value = item.notes;
+  if (el.inpCardBg) {
+    const fallback = state.appearance.cardBg || (state.theme === "light" ? "#ffffff" : "#171b23");
+    el.inpCardBg.value = item.cardBg || fallback;
+  }
   el.btnOpenLink.href = safeHref(item.url);
   el.inspectorMeta.textContent =
-    `Position: (${Math.round(item.x)}, ${Math.round(item.y)}) · Stars: ${item.stars ?? "—"} · Updated: ${formatDate(item.updatedAt)}`;
+    `Position: (${Math.round(item.x)}, ${Math.round(item.y)}) · Layer: ${item.z || 0} · Stars: ${item.stars ?? "—"} · Updated: ${formatDate(item.updatedAt)}`;
 }
 
 function deleteSelected() {
@@ -1329,6 +1593,16 @@ async function initData() {
       if (localStorage.getItem(STORAGE_KEY_VIEW)) {
         state.snap = v.snap !== undefined ? !!v.snap : true;
         state.theme = v.theme === "light" ? "light" : "dark";
+        state.listSize = typeof v.listSize === "number" ? Math.max(44, Math.min(320, v.listSize)) : 56;
+        if (v.appearance && typeof v.appearance === "object") {
+          state.appearance = {
+            canvasBg: String(v.appearance.canvasBg || ""),
+            cardBg: String(v.appearance.cardBg || ""),
+            gridColor: String(v.appearance.gridColor || ""),
+            gridAlpha: typeof v.appearance.gridAlpha === "number" ? v.appearance.gridAlpha : null
+          };
+        }
+        state.callUrl = typeof v.callUrl === "string" ? v.callUrl : "";
       } else {
         state.snap = true;
         state.theme = "dark";
@@ -1336,6 +1610,8 @@ async function initData() {
     }
     el.btnSnap.setAttribute("aria-pressed", String(state.snap));
     applyTheme(state.theme);
+    if (el.collabCallUrl) el.collabCallUrl.value = state.callUrl;
+    if (el.btnOpenCall) el.btnOpenCall.href = state.callUrl ? safeHref(state.callUrl) : "#";
   } catch { /* ignore */ }
 
   let usedLocal = false;
@@ -1379,16 +1655,28 @@ async function initData() {
   // Upgrade previously saved X links off the fallback iframe, and check GitHub repos for README hero images.
   const stale = state.items.filter(it =>
     (parseXStatus(it.url) && !it.xFetched && (!it.media || !it.media.length)) ||
-    (parseGitHubRepo(it.url) && !it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com")))
+    (parseGitHubRepo(it.url) && (!it.repoUpdatedAt || (!it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com")))))
   );
   if (stale.length) {
     let upgraded = false;
     await Promise.all(stale.map(async (it) => {
       if (parseGitHubRepo(it.url)) {
         const gh = parseGitHubRepo(it.url);
-        const img = await fetchGithubReadmeImage(gh.owner, gh.repo, "HEAD");
-        if (img) { it.thumbnail = img; upgraded = true; }
-        it.readmeChecked = true;
+        if (!it.repoUpdatedAt) {
+          try {
+            const resp = await fetch(`https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`);
+            if (resp.ok) {
+              const d = await resp.json();
+              it.repoUpdatedAt = d.pushed_at || d.updated_at || "";
+              if (it.repoUpdatedAt) upgraded = true;
+            }
+          } catch { /* ignore */ }
+        }
+        if (!it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com"))) {
+          const img = await fetchGithubReadmeImage(gh.owner, gh.repo, "HEAD");
+          if (img) { it.thumbnail = img; upgraded = true; }
+          it.readmeChecked = true;
+        }
       } else if (await enrichMetadata(it)) {
         upgraded = true;
       }
@@ -1507,7 +1795,7 @@ function bindEvents() {
     }
   }, { passive: false });
 
-  // Track pointer for paste target + canvas drag / marquee / card drag
+  // Track pointer for paste target + canvas drag / marquee / card drag / cluster move & resize
   let interaction = null;
   el.viewport.addEventListener("pointermove", (e) => {
     state.lastPointerWorld = clientToWorld(e.clientX, e.clientY);
@@ -1532,6 +1820,44 @@ function bindEvents() {
         }
       }
       drawMinimap();
+    } else if (interaction.kind === "cluster-move") {
+      const dx = (e.clientX - interaction.startX) / state.zoom;
+      const dy = (e.clientY - interaction.startY) / state.zoom;
+      if (!interaction.moved && Math.hypot(e.clientX - interaction.startX, e.clientY - interaction.startY) > 3) {
+        pushUndo();
+        interaction.moved = true;
+      }
+      interaction.cluster.x = snapCoord(interaction.origX + dx);
+      interaction.cluster.y = snapCoord(interaction.origY + dy);
+      if (interaction.node) {
+        interaction.node.style.left = interaction.cluster.x + "px";
+        interaction.node.style.top = interaction.cluster.y + "px";
+      }
+      const ddx = interaction.cluster.x - interaction.origX;
+      const ddy = interaction.cluster.y - interaction.origY;
+      for (const entry of interaction.members) {
+        entry.item.x = entry.origX + ddx;
+        entry.item.y = entry.origY + ddy;
+        if (entry.node) {
+          entry.node.style.left = entry.item.x + "px";
+          entry.node.style.top = entry.item.y + "px";
+        }
+      }
+      drawMinimap();
+    } else if (interaction.kind === "cluster-resize") {
+      const dx = (e.clientX - interaction.startX) / state.zoom;
+      const dy = (e.clientY - interaction.startY) / state.zoom;
+      if (!interaction.moved && Math.hypot(e.clientX - interaction.startX, e.clientY - interaction.startY) > 3) {
+        pushUndo();
+        interaction.moved = true;
+      }
+      interaction.cluster.w = Math.max(220, snapCoord(interaction.origW + dx));
+      interaction.cluster.h = Math.max(160, snapCoord(interaction.origH + dy));
+      if (interaction.node) {
+        interaction.node.style.width = interaction.cluster.w + "px";
+        interaction.node.style.height = interaction.cluster.h + "px";
+      }
+      drawMinimap();
     } else if (interaction.kind === "marquee") {
       const r = el.viewport.getBoundingClientRect();
       const x1 = Math.min(interaction.startX, e.clientX) - r.left;
@@ -1553,10 +1879,58 @@ function bindEvents() {
   });
 
   el.viewport.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".zoom-controls, .minimap, .card-actions")) return;
+    if (e.target.closest(".zoom-controls, .minimap, .card-actions, .selection-bar, .cluster-ungroup-btn")) return;
+    const clearTextSel = () => {
+      try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+    };
+
+    // Group resize handle
+    const resizeHandle = e.target.closest("[data-cluster-resize]");
+    if (resizeHandle && e.button === 0) {
+      const cid = resizeHandle.dataset.clusterResize;
+      const cluster = state.clusters.find(c => c.id === cid);
+      if (cluster) {
+        clearTextSel();
+        const node = resizeHandle.closest(".cluster-frame");
+        node?.classList.add("interacting");
+        el.viewport.classList.add("is-dragging");
+        interaction = { kind: "cluster-resize", cluster, node, startX: e.clientX, startY: e.clientY, origW: cluster.w, origH: cluster.h, moved: false };
+        activeInteraction = interaction;
+        el.viewport.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+
+    // Group header drag (moves group + enclosed cards together)
+    const clusterDrag = e.target.closest("[data-cluster-drag]");
+    if (clusterDrag && e.button === 0) {
+      const cid = clusterDrag.dataset.clusterDrag;
+      const cluster = state.clusters.find(c => c.id === cid);
+      if (cluster) {
+        clearTextSel();
+        const node = clusterDrag.closest(".cluster-frame");
+        node?.classList.add("interacting");
+        el.viewport.classList.add("is-dragging");
+        const members = state.items
+          .filter(it => it.x >= cluster.x - 16 && it.x <= cluster.x + cluster.w &&
+                        it.y >= cluster.y - 16 && it.y <= cluster.y + cluster.h)
+          .map(it => ({
+            item: it,
+            node: el.cardsLayer.querySelector(`.link-card[data-id="${CSS.escape(it.id)}"]`),
+            origX: it.x,
+            origY: it.y
+          }));
+        interaction = { kind: "cluster-move", cluster, node, members, startX: e.clientX, startY: e.clientY, origX: cluster.x, origY: cluster.y, moved: false };
+        activeInteraction = interaction;
+        el.viewport.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+
     if (e.button === 0 && state.zoom >= 0.5 && e.target.closest("video, audio, iframe, .yt-facade")) return;
     const cardNode = e.target.closest(".link-card");
     if (cardNode && e.button === 0 && !state.spaceDown) {
+      clearTextSel();
       const id = cardNode.dataset.id;
       if (e.shiftKey) {
         if (state.selectedIds.has(id)) state.selectedIds.delete(id);
@@ -1565,6 +1939,7 @@ function bindEvents() {
         state.selectedIds = new Set([id]);
       }
       cardNode.classList.add("dragging");
+      el.viewport.classList.add("is-dragging");
       el.cardsLayer.querySelectorAll(".link-card").forEach(n => {
         n.classList.toggle("selected", state.selectedIds.has(n.dataset.id));
       });
@@ -1576,29 +1951,39 @@ function bindEvents() {
       interaction = { kind: "cards", startX: e.clientX, startY: e.clientY, items: dragItems, moved: false };
       activeInteraction = interaction;
       el.viewport.setPointerCapture(e.pointerId);
+      updateSelectionBar();
       openInspectorForSelection();
       return;
     }
 
-    if (e.button === 1 || e.button === 2 || state.spaceDown || (e.button === 0 && !e.shiftKey)) {
+    const marqueeModifier = e.shiftKey || e.altKey;
+    if (e.button === 0 && marqueeModifier && !state.spaceDown) {
+      clearTextSel();
+      el.viewport.classList.add("is-dragging");
+      interaction = { kind: "marquee", startX: e.clientX, startY: e.clientY };
+      activeInteraction = interaction;
+      el.viewport.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (e.button === 1 || e.button === 2 || state.spaceDown || (e.button === 0 && !marqueeModifier)) {
+      clearTextSel();
       if (e.button === 0 && !state.spaceDown && (e.target === el.viewport || e.target === el.gridBg)) {
         state.selectedIds.clear();
         openInspectorForSelection();
+        updateSelectionBar();
         el.cardsLayer.querySelectorAll(".link-card.selected").forEach(n => n.classList.remove("selected"));
       }
       interaction = { kind: "pan", startX: e.clientX, startY: e.clientY, origPanX: state.panX, origPanY: state.panY };
       activeInteraction = interaction;
-      el.viewport.classList.add("panning");
-      el.viewport.setPointerCapture(e.pointerId);
-    } else if (e.button === 0 && e.shiftKey) {
-      interaction = { kind: "marquee", startX: e.clientX, startY: e.clientY };
-      activeInteraction = interaction;
+      el.viewport.classList.add("panning", "is-dragging");
       el.viewport.setPointerCapture(e.pointerId);
     }
   });
 
   const endInteraction = (e) => {
     if (!interaction) return;
+    el.viewport.classList.remove("is-dragging");
     if (interaction.kind === "pan") {
       el.viewport.classList.remove("panning");
       saveLocal();
@@ -1608,24 +1993,126 @@ function bindEvents() {
         markDirtyAndSave();
         openInspectorForSelection();
       }
+    } else if (interaction.kind === "cluster-move" || interaction.kind === "cluster-resize") {
+      interaction.node?.classList.remove("interacting");
+      if (interaction.moved) markDirtyAndSave();
     } else if (interaction.kind === "marquee") {
       el.marqueeBox.hidden = true;
       const w1 = clientToWorld(Math.min(interaction.startX, e.clientX), Math.min(interaction.startY, e.clientY));
       const w2 = clientToWorld(Math.max(interaction.startX, e.clientX), Math.max(interaction.startY, e.clientY));
       state.selectedIds = new Set();
       for (const it of state.items) {
-        if (it.x + CARD_WIDTH >= w1.x && it.x <= w2.x && it.y + CARD_EST_HEIGHT >= w1.y && it.y <= w2.y) {
+        const sz = measureCardSize(it);
+        if (it.x + sz.w >= w1.x && it.x <= w2.x && it.y + sz.h >= w1.y && it.y <= w2.y) {
           state.selectedIds.add(it.id);
         }
       }
       renderCanvas(false);
       openInspectorForSelection();
+      if (state.selectedIds.size >= 2) {
+        showToast(`${state.selectedIds.size} selected — click Group below to wrap them`);
+      }
     }
     interaction = null;
     activeInteraction = null;
   };
   el.viewport.addEventListener("pointerup", endInteraction);
   el.viewport.addEventListener("pointercancel", endInteraction);
+
+  // Group header ungroup / rename
+  el.clustersLayer.addEventListener("click", (e) => {
+    const ungroup = e.target.closest("[data-cluster-ungroup]");
+    if (ungroup) {
+      e.stopPropagation();
+      pushUndo();
+      const cid = ungroup.dataset.clusterUngroup;
+      state.clusters = state.clusters.filter(c => c.id !== cid);
+      markDirtyAndSave();
+      renderCanvas(false);
+      showToast("Removed group frame");
+    }
+  });
+  el.clustersLayer.addEventListener("dblclick", (e) => {
+    const rename = e.target.closest("[data-cluster-rename]");
+    if (!rename) return;
+    e.stopPropagation();
+    const cid = rename.dataset.clusterRename;
+    const cluster = state.clusters.find(c => c.id === cid);
+    if (!cluster) return;
+    const next = window.prompt("Rename group:", cluster.title);
+    if (next && next.trim()) {
+      pushUndo();
+      cluster.title = next.trim();
+      markDirtyAndSave();
+      renderCanvas(false);
+    }
+  });
+
+  // Selection bar actions
+  el.btnGroupSelected?.addEventListener("click", createGroupFromSelection);
+  el.btnSelFront?.addEventListener("click", () => shiftSelectedLayer("front"));
+  el.btnSelBack?.addEventListener("click", () => shiftSelectedLayer("back"));
+  el.btnSelDelete?.addEventListener("click", deleteSelected);
+
+  // List display size slider + inline YouTube play in list view
+  el.listSizeSlider?.addEventListener("input", () => {
+    state.listSize = Math.max(44, Math.min(320, Number(el.listSizeSlider.value) || 56));
+    saveLocal();
+    renderList();
+  });
+  el.listTbody.addEventListener("click", (e) => {
+    const ytBtn = e.target.closest("[data-action='play-yt']");
+    if (ytBtn) {
+      e.stopPropagation();
+      const id = ytBtn.dataset.ytId;
+      if (id) {
+        const iframe = document.createElement("iframe");
+        iframe.className = "card-yt-embed";
+        iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0`;
+        iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+        iframe.allowFullscreen = true;
+        ytBtn.replaceWith(iframe);
+      }
+    }
+  });
+
+  // Style modal
+  el.btnStyleModal?.addEventListener("click", () => { applyAppearance(); el.styleModal.hidden = false; });
+  el.btnCloseStyleModal?.addEventListener("click", () => { el.styleModal.hidden = true; });
+  el.styleModal?.addEventListener("click", (e) => { if (e.target === el.styleModal) el.styleModal.hidden = true; });
+  el.styleCanvasBg?.addEventListener("input", () => { state.appearance.canvasBg = el.styleCanvasBg.value; applyAppearance(); saveLocal(); });
+  el.btnResetCanvasBg?.addEventListener("click", () => { state.appearance.canvasBg = ""; applyAppearance(); saveLocal(); });
+  el.styleCardBg?.addEventListener("input", () => { state.appearance.cardBg = el.styleCardBg.value; applyAppearance(); saveLocal(); });
+  el.btnResetGlobalCardBg?.addEventListener("click", () => { state.appearance.cardBg = ""; applyAppearance(); saveLocal(); });
+  el.styleGridColor?.addEventListener("input", () => { state.appearance.gridColor = el.styleGridColor.value; applyAppearance(); saveLocal(); });
+  el.styleGridAlpha?.addEventListener("input", () => { state.appearance.gridAlpha = Number(el.styleGridAlpha.value); applyAppearance(); saveLocal(); });
+  el.btnResetGridStyle?.addEventListener("click", () => { state.appearance.gridColor = ""; state.appearance.gridAlpha = null; applyAppearance(); saveLocal(); });
+
+  // Collab modal
+  el.btnCollabModal?.addEventListener("click", () => { el.collabModal.hidden = false; });
+  el.btnCloseCollabModal?.addEventListener("click", () => { el.collabModal.hidden = true; });
+  el.collabModal?.addEventListener("click", (e) => { if (e.target === el.collabModal) el.collabModal.hidden = true; });
+  el.collabCallUrl?.addEventListener("input", () => {
+    state.callUrl = el.collabCallUrl.value.trim();
+    if (el.btnOpenCall) el.btnOpenCall.href = state.callUrl ? safeHref(state.callUrl) : "#";
+    saveLocal();
+  });
+  el.btnCopyRoomLink?.addEventListener("click", async () => {
+    const shareUrl = new URL(window.location.href);
+    try {
+      await navigator.clipboard.writeText(shareUrl.href);
+      el.collabFeedback.textContent = "Copied Link Atlas URL to clipboard.";
+      el.collabFeedback.className = "sync-feedback ok";
+    } catch {
+      el.collabFeedback.textContent = shareUrl.href;
+      el.collabFeedback.className = "sync-feedback";
+    }
+  });
+  el.btnCollabPull?.addEventListener("click", async () => {
+    await pullFromGitHub();
+    el.collabFeedback.textContent = el.syncFeedback.textContent;
+    el.collabFeedback.className = el.syncFeedback.className;
+  });
 
   // Card delete & inline YouTube play buttons
   el.cardsLayer.addEventListener("click", (e) => {
@@ -1954,6 +2441,25 @@ function bindEvents() {
   };
   el.inspectorForm.addEventListener("input", syncFromInspector);
   el.inspectorForm.addEventListener("change", syncFromInspector);
+  el.inpCardBg?.addEventListener("input", () => {
+    const item = getSingleSelected();
+    if (!item) return;
+    item.cardBg = el.inpCardBg.value;
+    item.updatedAt = new Date().toISOString();
+    markDirtyAndSave();
+    renderCanvas(false);
+  });
+  el.btnResetCardBg?.addEventListener("click", () => {
+    const item = getSingleSelected();
+    if (!item) return;
+    item.cardBg = "";
+    item.updatedAt = new Date().toISOString();
+    markDirtyAndSave();
+    renderCanvas(false);
+    openInspectorForSelection();
+  });
+  el.btnSendBack?.addEventListener("click", () => shiftSelectedLayer("back"));
+  el.btnBringFront?.addEventListener("click", () => shiftSelectedLayer("front"));
   el.btnRefreshMeta.addEventListener("click", async () => {
     const item = getSingleSelected();
     if (!item) return;

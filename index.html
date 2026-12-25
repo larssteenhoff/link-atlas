@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Link Atlas — Spatial Reference &amp; License Canvas</title>
-  <link rel="stylesheet" href="./styles.css?v=9" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -56,6 +56,8 @@
             <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
           </svg>
         </button>
+        <button id="btn-settings-modal" class="btn" title="Canvas colors, grid dots &amp; card style">Style</button>
+        <button id="btn-collab-modal" class="btn" title="Collaborate &amp; video call room">Share</button>
         <button id="btn-sync-modal" class="btn btn-accent" title="Git Sync, Export &amp; Import JSON">Git / Data</button>
       </div>
 
@@ -123,9 +125,18 @@
           <button id="btn-zoom-fit" class="btn" title="Fit all cards (F)">Fit</button>
         </div>
 
+        <!-- Selection Group / Layer Bar -->
+        <div id="selection-bar" class="selection-bar" hidden aria-label="Selection actions">
+          <span id="selection-count" class="selection-count">0 selected</span>
+          <button id="btn-group-selected" class="btn compact btn-primary" title="Wrap selected cards in a resizable group frame">Group</button>
+          <button id="btn-sel-front" class="btn compact" title="Bring selected to front">Front</button>
+          <button id="btn-sel-back" class="btn compact" title="Send selected to back">Back</button>
+          <button id="btn-sel-delete" class="btn compact btn-danger" title="Delete selected">Delete</button>
+        </div>
+
         <!-- Hint -->
         <div class="canvas-hint">
-          Drag links from any site &middot; Paste URLs anywhere (<code>Cmd/Ctrl+V</code>) &middot; Drag background or hold <code>Space</code> to pan &middot; Scroll/pinch to zoom
+          Drag links &middot; <code>Shift/Alt</code>+drag to box-select &amp; group &middot; Drag bg or right-mouse to pan &middot; Scroll to zoom
         </div>
 
         <!-- Minimap -->
@@ -136,10 +147,19 @@
 
       <!-- List View -->
       <section id="list-view" class="list-view" hidden aria-label="Links table">
+        <div class="list-toolbar">
+          <label class="list-size-control" for="list-size-slider">
+            <span>Display Size</span>
+            <input id="list-size-slider" type="range" min="44" max="320" step="4" value="56" />
+            <span id="list-size-readout" class="list-size-readout">56px</span>
+          </label>
+          <span class="list-size-hint">Inline embeds appear at &ge; 140px</span>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
+                <th>Preview</th>
                 <th data-sort="title">Title <span class="sort-ind"></span></th>
                 <th data-sort="source">Source <span class="sort-ind"></span></th>
                 <th data-sort="category">Category <span class="sort-ind"></span></th>
@@ -148,7 +168,8 @@
                 <th data-sort="commercial">Commercial <span class="sort-ind"></span></th>
                 <th data-sort="stars">Stars <span class="sort-ind"></span></th>
                 <th data-sort="tags">Tags <span class="sort-ind"></span></th>
-                <th data-sort="updatedAt">Updated <span class="sort-ind"></span></th>
+                <th data-sort="repoUpdatedAt" title="Last push / update date from GitHub">Repo Updated <span class="sort-ind"></span></th>
+                <th data-sort="updatedAt" title="Date this link entry was last added or edited in Link Atlas">Saved <span class="sort-ind"></span></th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -250,6 +271,22 @@
             <span>Tags (comma-separated)</span>
             <input id="inp-tags" type="text" placeholder="rain, glsl, splashes" />
           </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Card Background</span>
+              <div class="color-row">
+                <input id="inp-card-bg" type="color" value="#171b23" />
+                <button type="button" id="btn-reset-card-bg" class="btn compact">Default</button>
+              </div>
+            </label>
+            <div class="field">
+              <span>Layer Order</span>
+              <div class="layer-btns">
+                <button type="button" id="btn-send-back" class="btn compact" title="Send card behind others">To Back</button>
+                <button type="button" id="btn-bring-front" class="btn compact" title="Bring card in front of others">To Front</button>
+              </div>
+            </div>
+          </div>
           <label class="field">
             <span>Notes</span>
             <textarea id="inp-notes" rows="4" placeholder="Notes, key takeaways, or usage details..."></textarea>
@@ -327,10 +364,81 @@
       </div>
     </div>
 
+    <!-- Appearance / Style Modal -->
+    <div id="style-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="style-modal-title">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="style-modal-title">Canvas &amp; Card Style</h2>
+          <button id="btn-close-style-modal" class="btn btn-icon" title="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="style-grid">
+            <label class="field">
+              <span>Canvas Background</span>
+              <div class="color-row">
+                <input id="style-canvas-bg" type="color" value="#0f1217" />
+                <button type="button" id="btn-reset-canvas-bg" class="btn compact">Theme Default</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Default Link Card Background</span>
+              <div class="color-row">
+                <input id="style-card-bg" type="color" value="#171b23" />
+                <button type="button" id="btn-reset-global-card-bg" class="btn compact">Theme Default</button>
+              </div>
+            </label>
+          </div>
+          <hr class="divider" />
+          <div class="style-grid">
+            <label class="field">
+              <span>Grid Dots Color</span>
+              <div class="color-row">
+                <input id="style-grid-color" type="color" value="#94a3b8" />
+                <button type="button" id="btn-reset-grid-style" class="btn compact">Reset Grid</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Grid Dots Opacity <strong id="style-grid-alpha-val">24%</strong></span>
+              <input id="style-grid-alpha" type="range" min="0" max="1" step="0.02" value="0.24" />
+              <span class="field-hint">At 0%, the grid dots layer is disabled.</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Collaborate / Room Modal -->
+    <div id="collab-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="collab-modal-title">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="collab-modal-title">Collaborate &amp; Video Call</h2>
+          <button id="btn-close-collab-modal" class="btn btn-icon" title="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note">
+            Link Atlas is hosted as a static GitHub Pages site with no backend server. Same-browser tabs sync live automatically via
+            <code>BroadcastChannel</code> / <code>localStorage</code>, and Git-backed collaborators can pull updates live from your repository.
+            For internet-wide real-time multi-cursor editing and video calls, attach a room link below (for example Jitsi Meet, Whereby, or Google Meet)
+            or host a WebRTC/Yjs signaling relay.
+          </p>
+          <label class="field">
+            <span>Video Call / Room URL</span>
+            <input id="collab-call-url" type="url" placeholder="https://meet.jit.si/link-atlas-room" />
+          </label>
+          <div class="modal-actions wrap">
+            <button type="button" id="btn-copy-room-link" class="btn btn-primary">Copy Invite Link</button>
+            <a id="btn-open-call" class="btn" href="#" target="_blank" rel="noopener noreferrer">Open Video Call</a>
+            <button type="button" id="btn-collab-pull" class="btn">Pull Latest from Git</button>
+          </div>
+          <div id="collab-feedback" class="sync-feedback" role="status"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast -->
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>
