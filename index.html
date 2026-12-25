@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -51,7 +51,16 @@
       <div class="toolbar-group">
         <button id="btn-undo" class="btn btn-icon" title="Undo (Cmd/Ctrl+Z)" disabled>&#8630;</button>
         <button id="btn-fit" class="btn" title="Fit all cards in view (F)">Fit</button>
-        <button id="btn-snap" class="btn" title="Toggle 24px grid snap (G)" aria-pressed="false">Snap</button>
+        <button id="btn-snap" class="btn" title="Toggle 24px grid auto-snap (G)" aria-pressed="true">Snap</button>
+        <button id="btn-theme-toggle" class="btn btn-icon" title="Switch to Light Mode" aria-label="Toggle dark/light mode" aria-pressed="false">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          </svg>
+        </button>
         <button id="btn-sync-modal" class="btn btn-accent" title="Git Sync, Export &amp; Import JSON">Git / Data</button>
       </div>
     </header>
@@ -86,9 +95,11 @@
       <!-- Canvas View -->
       <section id="canvas-viewport" class="canvas-viewport" tabindex="0" aria-label="Spatial link canvas">
         <div id="canvas-grid" class="canvas-grid" aria-hidden="true"></div>
-        <div id="canvas-world" class="canvas-world">
-          <div id="canvas-clusters" class="canvas-clusters"></div>
-          <div id="canvas-cards" class="canvas-cards"></div>
+        <div id="canvas-pan" class="canvas-pan">
+          <div id="canvas-world" class="canvas-world">
+            <div id="canvas-clusters" class="canvas-clusters"></div>
+            <div id="canvas-cards" class="canvas-cards"></div>
+          </div>
         </div>
         <div id="marquee-box" class="marquee-box" hidden></div>
 
@@ -176,6 +187,7 @@
                 <option value="Article">Article</option>
                 <option value="Asset">Asset</option>
                 <option value="Tool">Tool</option>
+                <option value="Post">Post</option>
                 <option value="Website">Website</option>
               </select>
             </label>

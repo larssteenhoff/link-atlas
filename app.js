@@ -3,7 +3,8 @@
 
 const STORAGE_KEY_DATA = "link_atlas_data_v1";
 const STORAGE_KEY_SYNC = "link_atlas_sync_v1";
-const STORAGE_KEY_VIEW = "link_atlas_view_v1";
+const STORAGE_KEY_VIEW = "link_atlas_view_v2";
+const STORAGE_KEY_VIEW_LEGACY = "link_atlas_view_v1";
 
 const DEFAULT_REPO = "larssteenhoff/link-atlas";
 const DEFAULT_BRANCH = "main";
@@ -33,7 +34,8 @@ const state = {
   zoom: 1,
   panX: 40,
   panY: 30,
-  snap: false,
+  snap: true,
+  theme: "dark",
   selectedIds: new Set(),
   filters: {
     search: "",
@@ -76,6 +78,7 @@ const el = {
   btnUndo: document.getElementById("btn-undo"),
   btnFit: document.getElementById("btn-fit"),
   btnSnap: document.getElementById("btn-snap"),
+  btnThemeToggle: document.getElementById("btn-theme-toggle"),
   btnSyncModal: document.getElementById("btn-sync-modal"),
   licensePills: document.getElementById("license-pills"),
   filterCategory: document.getElementById("filter-category"),
@@ -84,6 +87,7 @@ const el = {
   btnClearFilters: document.getElementById("btn-clear-filters"),
   viewport: document.getElementById("canvas-viewport"),
   gridBg: document.getElementById("canvas-grid"),
+  panLayer: document.getElementById("canvas-pan"),
   world: document.getElementById("canvas-world"),
   clustersLayer: document.getElementById("canvas-clusters"),
   cardsLayer: document.getElementById("canvas-cards"),
@@ -284,7 +288,8 @@ function saveLocal() {
       zoom: state.zoom,
       panX: state.panX,
       panY: state.panY,
-      snap: state.snap
+      snap: state.snap,
+      theme: state.theme
     }));
   } catch (err) {
     console.warn("localStorage save failed:", err);
@@ -340,6 +345,10 @@ function normalizeItem(raw) {
     stars: typeof raw.stars === "number" ? raw.stars : null,
     language: raw.language || "",
     thumbnail: raw.thumbnail || "",
+    media: Array.isArray(raw.media)
+      ? raw.media.filter(m => m && m.url && (m.type === "photo" || m.type === "video"))
+          .map(m => ({ type: m.type, url: String(m.url), poster: m.poster ? String(m.poster) : "" }))
+      : [],
     favicon: raw.favicon || faviconFor(source),
     color: raw.color || defaultColorFor(commercial),
     x: typeof raw.x === "number" ? raw.x : 60,
@@ -358,6 +367,7 @@ function defaultColorFor(comm) {
 
 function inferType(url) {
   const u = url.toLowerCase();
+  if (parseXStatus(url)) return "Post";
   if (u.includes("youtube.com") || u.includes("youtu.be") || u.includes("vimeo.com")) return "Video";
   if (u.includes("shadertoy.com")) return "Shader";
   if (u.includes("github.com") || u.includes("gitlab.com")) return "Repository";
@@ -384,6 +394,19 @@ function parseGitHubRepo(url) {
     const parts = u.pathname.split("/").filter(Boolean);
     if (parts.length < 2) return null;
     return { owner: parts[0], repo: parts[1].replace(/\.git$/i, "") };
+  } catch {
+    return null;
+  }
+}
+
+function parseXStatus(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^(?:www|mobile)\./i, "").toLowerCase();
+    if (host !== "x.com" && host !== "twitter.com") return null;
+    const m = u.pathname.match(/^\/([^/]+)\/status\/(\d+)/i);
+    if (!m) return null;
+    return { user: m[1], id: m[2] };
   } catch {
     return null;
   }
@@ -434,6 +457,49 @@ async function enrichMetadata(item) {
         return true;
       }
     } catch { /* ignore network failure */ }
+  }
+
+  const xPost = parseXStatus(item.url);
+  if (xPost) {
+    item.type = "Post";
+    item.source = "x.com";
+    try {
+      const resp = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(xPost.user)}/status/${encodeURIComponent(xPost.id)}`);
+      if (resp.ok) {
+        const d = await resp.json();
+        const tw = d && d.tweet;
+        if (tw) {
+          const handle = tw.author?.screen_name || xPost.user;
+          const authorName = tw.author?.name || handle;
+          item.title = `${authorName} (@${handle})`;
+          if (tw.text) item.notes = tw.text;
+          const collected = [];
+          const videos = Array.isArray(tw.media?.videos) ? tw.media.videos : [];
+          const photos = Array.isArray(tw.media?.photos) ? tw.media.photos : [];
+          for (const v of videos) {
+            if (v && v.url) {
+              collected.push({ type: "video", url: v.url, poster: v.thumbnail_url || "" });
+            }
+          }
+          for (const p of photos) {
+            if (p && p.url) {
+              collected.push({ type: "photo", url: p.url, poster: "" });
+            }
+          }
+          if (collected.length) {
+            item.media = collected;
+            item.thumbnail = collected[0].poster || collected[0].url;
+          } else if (tw.author?.avatar_url && !item.favicon) {
+            item.favicon = tw.author.avatar_url;
+          }
+          item.category = inferCategory(item.url, item.title, item.notes);
+          item.updatedAt = new Date().toISOString();
+          return true;
+        }
+      }
+    } catch { /* ignore network failure; card still gets X embed fallback link */ }
+    item.updatedAt = new Date().toISOString();
+    return true;
   }
 
   const ytId = parseYouTubeId(item.url);
@@ -720,11 +786,31 @@ function applyAutoLayout(mode) {
 }
 
 // --- Rendering ---
+function applyTheme(theme) {
+  state.theme = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = state.theme;
+  if (el.btnThemeToggle) {
+    const isLight = state.theme === "light";
+    el.btnThemeToggle.setAttribute("aria-pressed", String(isLight));
+    el.btnThemeToggle.title = isLight ? "Switch to Dark Mode" : "Switch to Light Mode";
+    const sun = el.btnThemeToggle.querySelector(".icon-sun");
+    const moon = el.btnThemeToggle.querySelector(".icon-moon");
+    if (sun) sun.hidden = isLight;
+    if (moon) moon.hidden = !isLight;
+  }
+  drawMinimap();
+}
+
 function applyTransform() {
-  el.world.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
-  const gridPx = Math.max(12, 28 * state.zoom);
+  const px = Math.round(state.panX);
+  const py = Math.round(state.panY);
+  // Separate unscaled translation from CSS zoom so text, borders, and SVGs stay vector-sharp at high zoom.
+  el.panLayer.style.transform = `translate(${px}px, ${py}px)`;
+  el.world.style.zoom = String(state.zoom);
+  let gridPx = GRID_SNAP * state.zoom;
+  while (gridPx < 12) gridPx *= 2;
   el.gridBg.style.backgroundSize = `${gridPx}px ${gridPx}px`;
-  el.gridBg.style.backgroundPosition = `${state.panX}px ${state.panY}px`;
+  el.gridBg.style.backgroundPosition = `${px}px ${py}px`;
   el.btnZoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
   drawMinimap();
 }
@@ -755,7 +841,25 @@ function renderCanvas(animate = false) {
     const dimmed = !visibleIds.has(item.id);
     const bCls = badgeClassFor(item);
     const commText = item.commercial === "yes" ? "Commercial OK" : (item.commercial === "copyleft" ? "Copyleft" : (item.commercial === "no" ? "Restricted" : "Check"));
-    const thumbHtml = item.thumbnail ? `<img class="card-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />` : "";
+    let mediaHtml = "";
+    if (Array.isArray(item.media) && item.media.length) {
+      const itemsHtml = item.media.slice(0, 4).map(m => {
+        if (m.type === "video") {
+          return `<video class="card-media-video" src="${escapeHtml(safeHref(m.url))}"${m.poster ? ` poster="${escapeHtml(safeHref(m.poster))}"` : ""} controls playsinline preload="metadata"></video>`;
+        }
+        return `<img class="card-media-img" src="${escapeHtml(safeHref(m.url))}" alt="" loading="lazy" />`;
+      }).join("");
+      const multiCls = item.media.length > 1 && item.media.every(m => m.type === "photo") ? " multi" : "";
+      mediaHtml = `<div class="card-media${multiCls}">${itemsHtml}</div>`;
+    } else if (item.thumbnail) {
+      mediaHtml = `<img class="card-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />`;
+    } else {
+      const xFallback = parseXStatus(item.url);
+      if (xFallback) {
+        const themeParam = state.theme === "light" ? "light" : "dark";
+        mediaHtml = `<iframe class="card-embed-frame" src="https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(xFallback.id)}&theme=${themeParam}&dnt=true" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
+      }
+    }
     const starsHtml = item.stars !== null ? `<span class="badge stars">&#9733; ${item.stars.toLocaleString()}</span>` : "";
     const tagsHtml = item.tags.length
       ? `<div class="card-tags">${item.tags.slice(0, 5).map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join("")}</div>`
@@ -764,7 +868,7 @@ function renderCanvas(animate = false) {
       <article class="link-card${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}${animate ? " animating" : ""}"
         data-id="${escapeHtml(item.id)}"
         style="left:${item.x}px;top:${item.y}px;--card-accent:${escapeHtml(item.color)};">
-        ${thumbHtml}
+        ${mediaHtml}
         <div class="card-head">
           ${item.favicon ? `<img class="card-favicon" src="${escapeHtml(item.favicon)}" alt="" loading="lazy" />` : ""}
           <div class="card-title-wrap">
@@ -880,12 +984,15 @@ function drawMinimap() {
     ctx.lineWidth = 1;
     ctx.strokeRect(mapX(c.x), mapY(c.y), c.w * scale, c.h * scale);
   }
+  const isLight = state.theme === "light";
   for (const it of state.items) {
-    ctx.fillStyle = state.selectedIds.has(it.id) ? "#ffffff" : (it.color || "#38bdf8");
+    ctx.fillStyle = state.selectedIds.has(it.id)
+      ? (isLight ? "#0f172a" : "#ffffff")
+      : (it.color || (isLight ? "#0284c7" : "#38bdf8"));
     ctx.fillRect(mapX(it.x), mapY(it.y), Math.max(4, CARD_WIDTH * scale), Math.max(3, CARD_EST_HEIGHT * scale * 0.7));
   }
-  ctx.strokeStyle = "#38bdf8";
-  ctx.fillStyle = "rgba(56,189,248,0.12)";
+  ctx.strokeStyle = isLight ? "#0284c7" : "#38bdf8";
+  ctx.fillStyle = isLight ? "rgba(2,132,199,0.14)" : "rgba(56,189,248,0.12)";
   ctx.lineWidth = 1.5;
   ctx.fillRect(mapX(vx), mapY(vy), vw * scale, vh * scale);
   ctx.strokeRect(mapX(vx), mapY(vy), vw * scale, vh * scale);
@@ -1095,16 +1202,23 @@ async function pushToGitHub({ silent = false } = {}) {
 async function initData() {
   loadSyncSettings();
   try {
-    const viewRaw = localStorage.getItem(STORAGE_KEY_VIEW);
+    const viewRaw = localStorage.getItem(STORAGE_KEY_VIEW) || localStorage.getItem(STORAGE_KEY_VIEW_LEGACY);
     if (viewRaw) {
       const v = JSON.parse(viewRaw);
       state.viewMode = v.viewMode || "canvas";
       state.zoom = typeof v.zoom === "number" ? v.zoom : 1;
       state.panX = typeof v.panX === "number" ? v.panX : 40;
       state.panY = typeof v.panY === "number" ? v.panY : 30;
-      state.snap = !!v.snap;
-      el.btnSnap.setAttribute("aria-pressed", String(state.snap));
+      if (localStorage.getItem(STORAGE_KEY_VIEW)) {
+        state.snap = v.snap !== undefined ? !!v.snap : true;
+        state.theme = v.theme === "light" ? "light" : "dark";
+      } else {
+        state.snap = true;
+        state.theme = "dark";
+      }
     }
+    el.btnSnap.setAttribute("aria-pressed", String(state.snap));
+    applyTheme(state.theme);
   } catch { /* ignore */ }
 
   let usedLocal = false;
@@ -1198,8 +1312,24 @@ function bindEvents() {
   el.btnSnap.addEventListener("click", () => {
     state.snap = !state.snap;
     el.btnSnap.setAttribute("aria-pressed", String(state.snap));
+    if (state.snap && state.items.length) {
+      pushUndo();
+      for (const it of state.items) {
+        it.x = snapCoord(it.x);
+        it.y = snapCoord(it.y);
+      }
+      markDirtyAndSave();
+      renderCanvas(true);
+      showToast("Grid auto-snap ON (24px) — cards aligned");
+    } else {
+      saveLocal();
+      showToast(state.snap ? "Grid auto-snap ON (24px)" : "Grid auto-snap OFF");
+    }
+  });
+  el.btnThemeToggle.addEventListener("click", () => {
+    applyTheme(state.theme === "light" ? "dark" : "light");
     saveLocal();
-    showToast(state.snap ? "Grid snap ON (24px)" : "Grid snap OFF");
+    showToast(state.theme === "light" ? "Light mode enabled" : "Dark mode enabled");
   });
 
   // Zoom controls
@@ -1212,9 +1342,8 @@ function bindEvents() {
     zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2);
   });
   el.btnZoomReset.addEventListener("click", () => {
-    state.zoom = 1;
-    applyTransform();
-    saveLocal();
+    const r = el.viewport.getBoundingClientRect();
+    zoomAt(1 / state.zoom, r.left + r.width / 2, r.top + r.height / 2);
   });
 
   // Wheel pan/zoom on canvas
@@ -1275,8 +1404,15 @@ function bindEvents() {
     }
   });
 
+  el.viewport.addEventListener("contextmenu", (e) => {
+    if (!e.target.closest("input, textarea, a")) {
+      e.preventDefault();
+    }
+  });
+
   el.viewport.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".zoom-controls, .minimap, .card-actions")) return;
+    if (e.button === 0 && e.target.closest("video, iframe")) return;
     const cardNode = e.target.closest(".link-card");
     if (cardNode && e.button === 0 && !state.spaceDown) {
       const id = cardNode.dataset.id;
@@ -1301,7 +1437,7 @@ function bindEvents() {
       return;
     }
 
-    if (e.button === 1 || state.spaceDown || (e.button === 0 && !e.shiftKey)) {
+    if (e.button === 1 || e.button === 2 || state.spaceDown || (e.button === 0 && !e.shiftKey)) {
       if (e.button === 0 && !state.spaceDown && (e.target === el.viewport || e.target === el.gridBg)) {
         state.selectedIds.clear();
         openInspectorForSelection();
