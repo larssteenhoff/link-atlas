@@ -64,6 +64,7 @@ const state = {
 
 let autoPushTimer = null;
 let toastTimer = null;
+let activeInteraction = null;
 
 // --- DOM refs ---
 const el = {
@@ -1448,6 +1449,7 @@ function bindEvents() {
         return it ? { item: it, node, origX: it.x, origY: it.y } : null;
       }).filter(Boolean);
       interaction = { kind: "cards", startX: e.clientX, startY: e.clientY, items: dragItems, moved: false };
+      activeInteraction = interaction;
       el.viewport.setPointerCapture(e.pointerId);
       openInspectorForSelection();
       return;
@@ -1460,10 +1462,12 @@ function bindEvents() {
         el.cardsLayer.querySelectorAll(".link-card.selected").forEach(n => n.classList.remove("selected"));
       }
       interaction = { kind: "pan", startX: e.clientX, startY: e.clientY, origPanX: state.panX, origPanY: state.panY };
+      activeInteraction = interaction;
       el.viewport.classList.add("panning");
       el.viewport.setPointerCapture(e.pointerId);
     } else if (e.button === 0 && e.shiftKey) {
       interaction = { kind: "marquee", startX: e.clientX, startY: e.clientY };
+      activeInteraction = interaction;
       el.viewport.setPointerCapture(e.pointerId);
     }
   });
@@ -1493,6 +1497,7 @@ function bindEvents() {
       openInspectorForSelection();
     }
     interaction = null;
+    activeInteraction = null;
   };
   el.viewport.addEventListener("pointerup", endInteraction);
   el.viewport.addEventListener("pointercancel", endInteraction);
@@ -1779,6 +1784,53 @@ function bindEvents() {
     state.dirty = false;
     pullFromGitHub();
   });
+
+  // Cross-tab live sync (instant update without refresh)
+  window.addEventListener("storage", (e) => {
+    if (e.key === STORAGE_KEY_DATA && e.newValue && !activeInteraction) {
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (parsed.data && Array.isArray(parsed.data.items) && parsed.data.updatedAt !== state.updatedAt) {
+          state.items = parsed.data.items.map(normalizeItem);
+          state.clusters = parsed.data.clusters || [];
+          state.updatedAt = parsed.data.updatedAt;
+          state.dirty = !!parsed.dirty;
+          state.repoSha = parsed.repoSha || state.repoSha;
+          renderAll(false);
+          openInspectorForSelection();
+        }
+      } catch { /* ignore malformed storage payload */ }
+    } else if (e.key === STORAGE_KEY_VIEW && e.newValue) {
+      try {
+        const v = JSON.parse(e.newValue);
+        if (v.theme && v.theme !== state.theme) applyTheme(v.theme);
+      } catch { /* ignore */ }
+    }
+  });
+
+  // Periodic background poll for remote repo changes (no manual refresh needed)
+  let pollInFlight = false;
+  setInterval(async () => {
+    if (pollInFlight || activeInteraction || state.dirty || document.visibilityState !== "visible") return;
+    pollInFlight = true;
+    try {
+      const resp = await fetch(`./data/links.json?t=${Date.now()}`, { cache: "no-store" });
+      if (resp.ok) {
+        const repoData = await resp.json();
+        if (Array.isArray(repoData.items) && repoData.updatedAt && repoData.updatedAt !== state.updatedAt) {
+          state.items = repoData.items.map(normalizeItem);
+          state.clusters = repoData.clusters || [];
+          state.updatedAt = repoData.updatedAt;
+          saveLocal();
+          renderAll(true);
+          openInspectorForSelection();
+          updateStatusBadge("synced", "Synced");
+          showToast("Updated live from repository");
+        }
+      }
+    } catch { /* offline or transient error */ }
+    finally { pollInFlight = false; }
+  }, 15000);
 
   window.addEventListener("resize", () => applyTransform());
 }
