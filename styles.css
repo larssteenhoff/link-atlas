@@ -420,13 +420,43 @@ html, body {
   border: 1px solid var(--border);
   border-top: 3px solid var(--card-accent, var(--accent));
   border-radius: var(--radius);
-  padding: 11px 12px 10px;
+  padding: 0 12px 10px;
   box-shadow: var(--card-shadow);
   cursor: grab;
   display: flex;
   flex-direction: column;
   gap: 7px;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+.card-drag-handle {
+  margin: 0 -12px 1px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid transparent;
+  cursor: grab;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.card-drag-handle::before {
+  content: "";
+  width: 34px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.55;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.link-card:hover .card-drag-handle {
+  background: var(--chip-bg);
+  border-bottom-color: var(--border);
+}
+.link-card:hover .card-drag-handle::before {
+  opacity: 0.95;
+  background: var(--card-accent, var(--accent));
+}
+.link-card.dragging .card-drag-handle {
+  cursor: grabbing;
 }
 .link-card.animating {
   transition: left 0.28s cubic-bezier(0.22, 1, 0.36, 1), top 0.28s cubic-bezier(0.22, 1, 0.36, 1),

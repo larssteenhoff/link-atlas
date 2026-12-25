@@ -885,6 +885,7 @@ function renderCanvas(animate = false) {
       <article class="link-card${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}${animate ? " animating" : ""}"
         data-id="${escapeHtml(item.id)}"
         style="left:${item.x}px;top:${item.y}px;--card-accent:${escapeHtml(item.color)};">
+        <div class="card-drag-handle" title="Drag to move card"></div>
         ${mediaHtml}
         <div class="card-head">
           ${item.favicon ? `<img class="card-favicon" src="${escapeHtml(item.favicon)}" alt="" loading="lazy" />` : ""}
