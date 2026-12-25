@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Link Atlas — Spatial Reference &amp; License Canvas</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="2.5"></circle>
+            <circle cx="18" cy="7" r="2.5"></circle>
+            <circle cx="12" cy="18" r="2.5"></circle>
+            <path d="M8.4 6.5 15.6 7M7.4 8.2l3.4 7.4M16.6 9.1l-3.4 6.6"></path>
+          </svg>
+        </span>
+        <span class="brand-title">Link Atlas</span>
+        <span id="repo-status-badge" class="sync-pill synced" title="Storage &amp; Git sync status">Synced</span>
+      </div>
+
+      <form id="quick-add-form" class="quick-add" autocomplete="off">
+        <input id="quick-add-input" type="url" placeholder="Paste or drop a URL to add..." aria-label="Add URL" />
+        <button type="submit" class="btn btn-primary" title="Add URL to canvas (auto-detects GitHub license &amp; metadata)">Add</button>
+      </form>
+
+      <div class="toolbar-group">
+        <input id="search-input" class="search-input" type="search" placeholder="Search title, tags, notes, license..." aria-label="Search links" />
+      </div>
+
+      <div class="toolbar-group view-toggle" role="tablist" aria-label="View mode">
+        <button id="btn-view-canvas" class="btn btn-seg active" role="tab" aria-selected="true" data-view="canvas" title="Spatial Canvas View">Canvas</button>
+        <button id="btn-view-list" class="btn btn-seg" role="tab" aria-selected="false" data-view="list" title="Sortable List View">List</button>
+      </div>
+
+      <div class="toolbar-group">
+        <select id="layout-select" class="select-input" aria-label="Auto-layout grouping" title="Choose how to group cards">
+          <option value="license">Layout: License (MIT / Commercial)</option>
+          <option value="category">Layout: Category</option>
+          <option value="source">Layout: Source</option>
+          <option value="type">Layout: Type</option>
+          <option value="grid">Layout: Tidy Grid</option>
+        </select>
+        <button id="btn-apply-layout" class="btn" title="Auto-organize cards into labeled clusters">Organize</button>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="btn-undo" class="btn btn-icon" title="Undo (Cmd/Ctrl+Z)" disabled>&#8630;</button>
+        <button id="btn-fit" class="btn" title="Fit all cards in view (F)">Fit</button>
+        <button id="btn-snap" class="btn" title="Toggle 24px grid snap (G)" aria-pressed="false">Snap</button>
+        <button id="btn-sync-modal" class="btn btn-accent" title="Git Sync, Export &amp; Import JSON">Git / Data</button>
+      </div>
+    </header>
+
+    <!-- Filter Strip -->
+    <nav class="filterbar" aria-label="Filters">
+      <div class="pill-group" id="license-pills">
+        <button class="pill active" data-license="all">All <span class="count" id="count-all">0</span></button>
+        <button class="pill pill-mit" data-license="mit">MIT / Commercial OK <span class="count" id="count-mit">0</span></button>
+        <button class="pill pill-permissive" data-license="permissive">Other Permissive <span class="count" id="count-permissive">0</span></button>
+        <button class="pill pill-copyleft" data-license="copyleft">Copyleft / Check <span class="count" id="count-copyleft">0</span></button>
+        <button class="pill pill-restricted" data-license="restricted">Non-Commercial / Unlicensed <span class="count" id="count-restricted">0</span></button>
+        <button class="pill pill-unknown" data-license="unknown">Unknown <span class="count" id="count-unknown">0</span></button>
+      </div>
+
+      <div class="filter-selects">
+        <select id="filter-category" class="select-input compact" aria-label="Filter by category">
+          <option value="all">Category: All</option>
+        </select>
+        <select id="filter-source" class="select-input compact" aria-label="Filter by source">
+          <option value="all">Source: All</option>
+        </select>
+        <select id="filter-type" class="select-input compact" aria-label="Filter by type">
+          <option value="all">Type: All</option>
+        </select>
+        <button id="btn-clear-filters" class="btn btn-ghost compact" hidden>Clear</button>
+      </div>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Canvas View -->
+      <section id="canvas-viewport" class="canvas-viewport" tabindex="0" aria-label="Spatial link canvas">
+        <div id="canvas-grid" class="canvas-grid" aria-hidden="true"></div>
+        <div id="canvas-world" class="canvas-world">
+          <div id="canvas-clusters" class="canvas-clusters"></div>
+          <div id="canvas-cards" class="canvas-cards"></div>
+        </div>
+        <div id="marquee-box" class="marquee-box" hidden></div>
+
+        <!-- Drag-over drop crosshair overlay -->
+        <div id="drop-overlay" class="drop-overlay" hidden>
+          <div id="drop-crosshair" class="drop-crosshair"></div>
+          <div class="drop-banner">Drop link here to place it at this spot</div>
+        </div>
+
+        <!-- Empty state -->
+        <div id="canvas-empty" class="empty-state" hidden>
+          <h2>No links match your filter</h2>
+          <p>Drag links straight from another browser tab, paste URLs with <code>Cmd/Ctrl+V</code>, or clear filters.</p>
+        </div>
+
+        <!-- Zoom Controls -->
+        <div class="zoom-controls" aria-label="Zoom controls">
+          <button id="btn-zoom-out" class="btn btn-icon" title="Zoom out (-)">&minus;</button>
+          <button id="btn-zoom-reset" class="btn zoom-readout" title="Reset zoom to 100%">100%</button>
+          <button id="btn-zoom-in" class="btn btn-icon" title="Zoom in (+)">+</button>
+          <button id="btn-zoom-fit" class="btn" title="Fit all cards (F)">Fit</button>
+        </div>
+
+        <!-- Hint -->
+        <div class="canvas-hint">
+          Drag links from any site &middot; Paste URLs anywhere (<code>Cmd/Ctrl+V</code>) &middot; Drag background or hold <code>Space</code> to pan &middot; Scroll/pinch to zoom
+        </div>
+
+        <!-- Minimap -->
+        <div id="minimap" class="minimap" title="Click or drag to pan viewport">
+          <canvas id="minimap-canvas" width="188" height="124"></canvas>
+        </div>
+      </section>
+
+      <!-- List View -->
+      <section id="list-view" class="list-view" hidden aria-label="Links table">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th data-sort="title">Title <span class="sort-ind"></span></th>
+                <th data-sort="source">Source <span class="sort-ind"></span></th>
+                <th data-sort="category">Category <span class="sort-ind"></span></th>
+                <th data-sort="type">Type <span class="sort-ind"></span></th>
+                <th data-sort="license">License <span class="sort-ind"></span></th>
+                <th data-sort="commercial">Commercial <span class="sort-ind"></span></th>
+                <th data-sort="stars">Stars <span class="sort-ind"></span></th>
+                <th data-sort="tags">Tags <span class="sort-ind"></span></th>
+                <th data-sort="updatedAt">Updated <span class="sort-ind"></span></th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="list-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Right Inspector Drawer -->
+      <aside id="inspector" class="inspector" hidden aria-label="Edit selected link">
+        <div class="inspector-header">
+          <h2>Edit Link</h2>
+          <button id="btn-close-inspector" class="btn btn-icon" title="Close inspector">&times;</button>
+        </div>
+        <form id="inspector-form" class="inspector-body">
+          <label class="field">
+            <span>Title</span>
+            <input id="inp-title" type="text" required />
+          </label>
+          <label class="field">
+            <span>URL</span>
+            <input id="inp-url" type="url" required />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Source</span>
+              <input id="inp-source" type="text" placeholder="github.com" />
+            </label>
+            <label class="field">
+              <span>Type</span>
+              <select id="inp-type">
+                <option value="Repository">Repository</option>
+                <option value="Shader">Shader</option>
+                <option value="Video">Video</option>
+                <option value="Documentation">Documentation</option>
+                <option value="Article">Article</option>
+                <option value="Asset">Asset</option>
+                <option value="Tool">Tool</option>
+                <option value="Website">Website</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Category</span>
+              <input id="inp-category" type="text" list="category-suggestions" placeholder="Rain &amp; Weather" />
+              <datalist id="category-suggestions"></datalist>
+            </label>
+            <label class="field">
+              <span>Accent</span>
+              <select id="inp-color">
+                <option value="#38bdf8">Sky</option>
+                <option value="#34d399">Emerald</option>
+                <option value="#a78bfa">Violet</option>
+                <option value="#fbbf24">Amber</option>
+                <option value="#f472b6">Rose</option>
+                <option value="#60a5fa">Blue</option>
+                <option value="#94a3b8">Slate</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>License (SPDX)</span>
+              <input id="inp-license" type="text" list="license-suggestions" placeholder="MIT" />
+              <datalist id="license-suggestions">
+                <option value="MIT"></option>
+                <option value="Apache-2.0"></option>
+                <option value="BSD-3-Clause"></option>
+                <option value="BSD-2-Clause"></option>
+                <option value="ISC"></option>
+                <option value="CC0-1.0"></option>
+                <option value="Unlicense"></option>
+                <option value="Zlib"></option>
+                <option value="MPL-2.0"></option>
+                <option value="LGPL-3.0"></option>
+                <option value="GPL-3.0"></option>
+                <option value="AGPL-3.0"></option>
+                <option value="CC-BY-4.0"></option>
+                <option value="CC-BY-NC-4.0"></option>
+                <option value="None / Unlicensed"></option>
+                <option value="Unknown"></option>
+              </datalist>
+            </label>
+            <label class="field">
+              <span>Commercial Use</span>
+              <select id="inp-commercial">
+                <option value="yes">Yes (Permissive)</option>
+                <option value="copyleft">Check (Copyleft)</option>
+                <option value="no">No / Restricted</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Tags (comma-separated)</span>
+            <input id="inp-tags" type="text" placeholder="rain, glsl, splashes" />
+          </label>
+          <label class="field">
+            <span>Notes</span>
+            <textarea id="inp-notes" rows="4" placeholder="Notes, key takeaways, or usage details..."></textarea>
+          </label>
+          <div class="inspector-meta" id="inspector-meta"></div>
+          <div class="inspector-actions">
+            <button type="button" id="btn-refresh-meta" class="btn">Refresh Metadata</button>
+            <a id="btn-open-link" class="btn" href="#" target="_blank" rel="noopener noreferrer">Open URL</a>
+            <button type="button" id="btn-delete-card" class="btn btn-danger">Delete</button>
+          </div>
+        </form>
+      </aside>
+    </main>
+
+    <!-- Git Sync & Data Modal -->
+    <div id="sync-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="sync-modal-title">Git Sync &amp; Data</h2>
+          <button id="btn-close-modal" class="btn btn-icon" title="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note">
+            Every change saves immediately in your browser (<code>localStorage</code>). To commit updates straight back to
+            <code>data/links.json</code> in your GitHub repository from this hosted page, add a fine-grained Personal Access Token with
+            <strong>Contents: Read &amp; Write</strong> on <code>larssteenhoff/link-atlas</code>. The token stays strictly in your browser.
+          </p>
+
+          <div class="sync-grid">
+            <label class="field">
+              <span>Repository (owner/repo)</span>
+              <input id="sync-repo" type="text" value="larssteenhoff/link-atlas" />
+            </label>
+            <label class="field">
+              <span>Branch</span>
+              <input id="sync-branch" type="text" value="main" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Data File Path</span>
+            <input id="sync-path" type="text" value="data/links.json" />
+          </label>
+          <label class="field">
+            <span>GitHub Fine-Grained Token (stored only in localStorage)</span>
+            <input id="sync-token" type="password" placeholder="github_pat_..." autocomplete="off" />
+          </label>
+          <label class="checkbox-row">
+            <input id="sync-auto" type="checkbox" />
+            <span>Auto-push changes to GitHub (debounced 2s)</span>
+          </label>
+          <div class="modal-actions">
+            <button id="btn-save-sync" class="btn btn-primary">Save Settings</button>
+            <button id="btn-pull-git" class="btn">Pull from Git</button>
+            <button id="btn-push-git" class="btn btn-accent">Push to Git</button>
+          </div>
+          <div id="sync-feedback" class="sync-feedback" role="status"></div>
+
+          <hr class="divider" />
+
+          <h3 class="section-subhead">Portable JSON Backup</h3>
+          <div class="modal-actions wrap">
+            <button id="btn-export-json" class="btn">Export links.json</button>
+            <button id="btn-copy-json" class="btn">Copy JSON</button>
+            <label class="btn file-btn">
+              Import JSON (Merge)
+              <input id="input-import-merge" type="file" accept="application/json,.json" hidden />
+            </label>
+            <label class="btn file-btn">
+              Import JSON (Replace)
+              <input id="input-import-replace" type="file" accept="application/json,.json" hidden />
+            </label>
+            <button id="btn-reset-repo" class="btn btn-danger">Reset to Repo Data</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

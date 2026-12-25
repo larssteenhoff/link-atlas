@@ -1,0 +1,1619 @@
+// Link Atlas — Spatial Canvas & Sortable Link Database
+// Zero dependencies, pure ES module. Works on GitHub Pages and local HTTP servers.
+
+const STORAGE_KEY_DATA = "link_atlas_data_v1";
+const STORAGE_KEY_SYNC = "link_atlas_sync_v1";
+const STORAGE_KEY_VIEW = "link_atlas_view_v1";
+
+const DEFAULT_REPO = "larssteenhoff/link-atlas";
+const DEFAULT_BRANCH = "main";
+const DEFAULT_PATH = "data/links.json";
+
+const CARD_WIDTH = 276;
+const CARD_EST_HEIGHT = 205;
+const GRID_SNAP = 24;
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 2.5;
+
+const PERMISSIVE_LICENSES = new Set([
+  "MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSD-3-Clause-Clear",
+  "ISC", "Unlicense", "CC0-1.0", "Zlib", "BSL-1.0", "0BSD", "WTFPL", "CC-BY-4.0", "CC-BY-3.0"
+]);
+const COPYLEFT_PREFIXES = ["GPL", "LGPL", "AGPL", "MPL", "EPL", "CDDL", "SSPL", "EUPL", "CC-BY-SA"];
+
+const CLUSTER_COLORS = [
+  "#34d399", "#38bdf8", "#a78bfa", "#fbbf24", "#f472b6", "#60a5fa", "#fb923c", "#94a3b8"
+];
+
+const state = {
+  items: [],
+  clusters: [],
+  updatedAt: new Date().toISOString(),
+  viewMode: "canvas",
+  zoom: 1,
+  panX: 40,
+  panY: 30,
+  snap: false,
+  selectedIds: new Set(),
+  filters: {
+    search: "",
+    license: "all",
+    category: "all",
+    source: "all",
+    type: "all"
+  },
+  sort: {
+    field: "updatedAt",
+    dir: "desc"
+  },
+  undoStack: [],
+  dirty: false,
+  repoSha: null,
+  lastPointerWorld: { x: 240, y: 180 },
+  spaceDown: false,
+  sync: {
+    repo: DEFAULT_REPO,
+    branch: DEFAULT_BRANCH,
+    path: DEFAULT_PATH,
+    token: "",
+    autoPush: false
+  }
+};
+
+let autoPushTimer = null;
+let toastTimer = null;
+
+// --- DOM refs ---
+const el = {
+  statusBadge: document.getElementById("repo-status-badge"),
+  quickAddForm: document.getElementById("quick-add-form"),
+  quickAddInput: document.getElementById("quick-add-input"),
+  searchInput: document.getElementById("search-input"),
+  btnViewCanvas: document.getElementById("btn-view-canvas"),
+  btnViewList: document.getElementById("btn-view-list"),
+  layoutSelect: document.getElementById("layout-select"),
+  btnApplyLayout: document.getElementById("btn-apply-layout"),
+  btnUndo: document.getElementById("btn-undo"),
+  btnFit: document.getElementById("btn-fit"),
+  btnSnap: document.getElementById("btn-snap"),
+  btnSyncModal: document.getElementById("btn-sync-modal"),
+  licensePills: document.getElementById("license-pills"),
+  filterCategory: document.getElementById("filter-category"),
+  filterSource: document.getElementById("filter-source"),
+  filterType: document.getElementById("filter-type"),
+  btnClearFilters: document.getElementById("btn-clear-filters"),
+  viewport: document.getElementById("canvas-viewport"),
+  gridBg: document.getElementById("canvas-grid"),
+  world: document.getElementById("canvas-world"),
+  clustersLayer: document.getElementById("canvas-clusters"),
+  cardsLayer: document.getElementById("canvas-cards"),
+  marqueeBox: document.getElementById("marquee-box"),
+  dropOverlay: document.getElementById("drop-overlay"),
+  dropCrosshair: document.getElementById("drop-crosshair"),
+  canvasEmpty: document.getElementById("canvas-empty"),
+  btnZoomOut: document.getElementById("btn-zoom-out"),
+  btnZoomReset: document.getElementById("btn-zoom-reset"),
+  btnZoomIn: document.getElementById("btn-zoom-in"),
+  btnZoomFit: document.getElementById("btn-zoom-fit"),
+  minimap: document.getElementById("minimap"),
+  minimapCanvas: document.getElementById("minimap-canvas"),
+  listView: document.getElementById("list-view"),
+  listTbody: document.getElementById("list-tbody"),
+  inspector: document.getElementById("inspector"),
+  inspectorForm: document.getElementById("inspector-form"),
+  btnCloseInspector: document.getElementById("btn-close-inspector"),
+  inpTitle: document.getElementById("inp-title"),
+  inpUrl: document.getElementById("inp-url"),
+  inpSource: document.getElementById("inp-source"),
+  inpType: document.getElementById("inp-type"),
+  inpCategory: document.getElementById("inp-category"),
+  inpColor: document.getElementById("inp-color"),
+  inpLicense: document.getElementById("inp-license"),
+  inpCommercial: document.getElementById("inp-commercial"),
+  inpTags: document.getElementById("inp-tags"),
+  inpNotes: document.getElementById("inp-notes"),
+  catSuggestions: document.getElementById("category-suggestions"),
+  inspectorMeta: document.getElementById("inspector-meta"),
+  btnRefreshMeta: document.getElementById("btn-refresh-meta"),
+  btnOpenLink: document.getElementById("btn-open-link"),
+  btnDeleteCard: document.getElementById("btn-delete-card"),
+  syncModal: document.getElementById("sync-modal"),
+  btnCloseModal: document.getElementById("btn-close-modal"),
+  syncRepo: document.getElementById("sync-repo"),
+  syncBranch: document.getElementById("sync-branch"),
+  syncPath: document.getElementById("sync-path"),
+  syncToken: document.getElementById("sync-token"),
+  syncAuto: document.getElementById("sync-auto"),
+  btnSaveSync: document.getElementById("btn-save-sync"),
+  btnPullGit: document.getElementById("btn-pull-git"),
+  btnPushGit: document.getElementById("btn-push-git"),
+  syncFeedback: document.getElementById("sync-feedback"),
+  btnExportJson: document.getElementById("btn-export-json"),
+  btnCopyJson: document.getElementById("btn-copy-json"),
+  inputImportMerge: document.getElementById("input-import-merge"),
+  inputImportReplace: document.getElementById("input-import-replace"),
+  btnResetRepo: document.getElementById("btn-reset-repo"),
+  toast: document.getElementById("toast")
+};
+
+// --- Helpers ---
+function uid() {
+  return "lnk-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function safeHref(url) {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "#";
+  } catch {
+    return "#";
+  }
+}
+
+function extractSource(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, "");
+    return host || "web";
+  } catch {
+    return "web";
+  }
+}
+
+function faviconFor(source) {
+  if (!source || source === "web") return "";
+  return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(source)}`;
+}
+
+function isMitLicense(license) {
+  const norm = String(license || "").trim().toUpperCase();
+  return norm === "MIT" || norm === "MIT-0";
+}
+
+function classifyCommercial(license, explicit) {
+  if (explicit === "yes" || explicit === "copyleft" || explicit === "no" || explicit === "unknown") {
+    return explicit;
+  }
+  const lic = String(license || "").trim();
+  const upper = lic.toUpperCase();
+  if (!lic || upper === "UNKNOWN" || upper === "TBD") return "unknown";
+  if (upper.includes("NC") || upper.includes("NON-COMMERCIAL") || upper.includes("NONCOMMERCIAL") ||
+      upper.includes("NONE") || upper.includes("UNLICENSED") || upper === "NOASSERTION") {
+    return "no";
+  }
+  if (PERMISSIVE_LICENSES.has(lic) || isMitLicense(lic)) return "yes";
+  if (COPYLEFT_PREFIXES.some(p => upper.startsWith(p))) return "copyleft";
+  return "unknown";
+}
+
+function licenseBucket(item) {
+  const lic = String(item.license || "").trim();
+  const upper = lic.toUpperCase();
+  const comm = classifyCommercial(lic, item.commercial);
+  if (isMitLicense(lic) && comm === "yes") return "mit";
+  if (comm === "yes") return "permissive";
+  if (comm === "copyleft") return "copyleft";
+  if (comm === "no" || upper.includes("NC") || upper.includes("UNLICENSED") || upper.includes("NONE")) {
+    return "restricted";
+  }
+  return "unknown";
+}
+
+function commercialLabel(comm) {
+  switch (comm) {
+    case "yes": return "Yes (Commercial OK)";
+    case "copyleft": return "Check (Copyleft)";
+    case "no": return "No / Restricted";
+    default: return "Unknown";
+  }
+}
+
+function formatDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toISOString().slice(0, 10);
+}
+
+function snapCoord(v) {
+  return state.snap ? Math.round(v / GRID_SNAP) * GRID_SNAP : Math.round(v);
+}
+
+function clientToWorld(clientX, clientY) {
+  const rect = el.viewport.getBoundingClientRect();
+  return {
+    x: (clientX - rect.left - state.panX) / state.zoom,
+    y: (clientY - rect.top - state.panY) / state.zoom
+  };
+}
+
+function showToast(msg, ms = 2600) {
+  clearTimeout(toastTimer);
+  el.toast.textContent = msg;
+  el.toast.hidden = false;
+  toastTimer = setTimeout(() => { el.toast.hidden = true; }, ms);
+}
+
+function pushUndo() {
+  state.undoStack.push(JSON.stringify({ items: state.items, clusters: state.clusters }));
+  if (state.undoStack.length > 40) state.undoStack.shift();
+  el.btnUndo.disabled = state.undoStack.length === 0;
+}
+
+function undo() {
+  if (state.undoStack.length === 0) return;
+  const snap = JSON.parse(state.undoStack.pop());
+  state.items = snap.items;
+  state.clusters = snap.clusters;
+  el.btnUndo.disabled = state.undoStack.length === 0;
+  markDirtyAndSave();
+  renderAll(true);
+  showToast("Undid last change");
+}
+
+function updateStatusBadge(mode, text) {
+  el.statusBadge.className = "sync-pill " + mode;
+  el.statusBadge.textContent = text;
+}
+
+function serializeData() {
+  return {
+    version: 1,
+    updatedAt: state.updatedAt,
+    clusters: state.clusters,
+    items: state.items
+  };
+}
+
+function saveLocal() {
+  try {
+    localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify({
+      dirty: state.dirty,
+      repoSha: state.repoSha,
+      data: serializeData()
+    }));
+    localStorage.setItem(STORAGE_KEY_VIEW, JSON.stringify({
+      viewMode: state.viewMode,
+      zoom: state.zoom,
+      panX: state.panX,
+      panY: state.panY,
+      snap: state.snap
+    }));
+  } catch (err) {
+    console.warn("localStorage save failed:", err);
+  }
+}
+
+function markDirtyAndSave() {
+  state.updatedAt = new Date().toISOString();
+  state.dirty = true;
+  saveLocal();
+  if (state.sync.token && state.sync.autoPush) {
+    updateStatusBadge("busy", "Pending sync...");
+    clearTimeout(autoPushTimer);
+    autoPushTimer = setTimeout(() => { pushToGitHub({ silent: true }); }, 2000);
+  } else {
+    updateStatusBadge("local", state.sync.token ? "Unsaved changes" : "Saved locally");
+  }
+}
+
+function loadSyncSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SYNC);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      state.sync = { ...state.sync, ...parsed };
+    }
+  } catch { /* ignore */ }
+  el.syncRepo.value = state.sync.repo;
+  el.syncBranch.value = state.sync.branch;
+  el.syncPath.value = state.sync.path;
+  el.syncToken.value = state.sync.token;
+  el.syncAuto.checked = !!state.sync.autoPush;
+}
+
+function normalizeItem(raw) {
+  const url = String(raw.url || "").trim();
+  const source = raw.source || extractSource(url);
+  const license = raw.license || "Unknown";
+  const commercial = classifyCommercial(license, raw.commercial);
+  return {
+    id: raw.id || uid(),
+    url,
+    title: raw.title || url,
+    source,
+    category: raw.category || inferCategory(url, raw.title || "", raw.notes || ""),
+    type: raw.type || inferType(url),
+    license,
+    commercial,
+    tags: Array.isArray(raw.tags)
+      ? raw.tags.map(t => String(t).trim()).filter(Boolean)
+      : String(raw.tags || "").split(",").map(t => t.trim()).filter(Boolean),
+    notes: String(raw.notes || ""),
+    stars: typeof raw.stars === "number" ? raw.stars : null,
+    language: raw.language || "",
+    thumbnail: raw.thumbnail || "",
+    favicon: raw.favicon || faviconFor(source),
+    color: raw.color || defaultColorFor(commercial),
+    x: typeof raw.x === "number" ? raw.x : 60,
+    y: typeof raw.y === "number" ? raw.y : 60,
+    createdAt: raw.createdAt || new Date().toISOString(),
+    updatedAt: raw.updatedAt || new Date().toISOString()
+  };
+}
+
+function defaultColorFor(comm) {
+  if (comm === "yes") return "#34d399";
+  if (comm === "copyleft") return "#fbbf24";
+  if (comm === "no") return "#f472b6";
+  return "#38bdf8";
+}
+
+function inferType(url) {
+  const u = url.toLowerCase();
+  if (u.includes("youtube.com") || u.includes("youtu.be") || u.includes("vimeo.com")) return "Video";
+  if (u.includes("shadertoy.com")) return "Shader";
+  if (u.includes("github.com") || u.includes("gitlab.com")) return "Repository";
+  if (u.includes("docs.") || u.includes("developer.mozilla.org") || u.includes("/docs")) return "Documentation";
+  if (u.includes("polyhaven.com") || u.includes("sketchfab.com")) return "Asset";
+  return "Website";
+}
+
+function inferCategory(url, title, notes) {
+  const blob = `${url} ${title} ${notes}`.toLowerCase();
+  if (/rain|drop|puddle|splash|weather|snow|fog/.test(blob)) return "Rain & Weather";
+  if (/water|ocean|wave|caustic|river/.test(blob)) return "Water & Surfaces";
+  if (/shader|glsl|hlsl|wgsl|vulkan|webgpu|shadertoy/.test(blob)) return "Shaders & GPU";
+  if (/tree|grass|foliage|terrain|forest|rock|nature/.test(blob)) return "Nature & Terrain";
+  if (/youtube|youtu\.be|vimeo/.test(blob)) return "Videos & Talks";
+  if (/github\.com|gitlab\.com/.test(blob)) return "Open Source";
+  return "General";
+}
+
+function parseGitHubRepo(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.replace(/^www\./i, "") !== "github.com") return null;
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    return { owner: parts[0], repo: parts[1].replace(/\.git$/i, "") };
+  } catch {
+    return null;
+  }
+}
+
+function parseYouTubeId(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./i, "");
+    if (host === "youtu.be") return u.pathname.slice(1).split("/")[0] || null;
+    if (host.includes("youtube.com")) {
+      if (u.searchParams.get("v")) return u.searchParams.get("v");
+      const m = u.pathname.match(/\/(?:shorts|embed)\/([^/?#]+)/);
+      if (m) return m[1];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function enrichMetadata(item) {
+  const gh = parseGitHubRepo(item.url);
+  if (gh) {
+    try {
+      const resp = await fetch(`https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`);
+      if (resp.ok) {
+        const d = await resp.json();
+        const spdx = d.license && d.license.spdx_id ? d.license.spdx_id : "None / Unlicensed";
+        item.title = d.full_name || item.title;
+        item.notes = d.description || item.notes;
+        item.stars = typeof d.stargazers_count === "number" ? d.stargazers_count : item.stars;
+        item.language = d.language || item.language;
+        item.license = spdx === "NOASSERTION" ? "Unknown" : spdx;
+        item.commercial = classifyCommercial(item.license, null);
+        item.color = defaultColorFor(item.commercial);
+        if (Array.isArray(d.topics) && d.topics.length) {
+          const merged = new Set([...item.tags, ...d.topics.slice(0, 6)]);
+          item.tags = [...merged];
+        }
+        item.category = inferCategory(item.url, item.title, item.notes);
+        if (/shader|glsl|hlsl|wgsl/i.test(`${item.title} ${item.notes} ${item.language}`)) {
+          item.type = "Shader";
+        } else {
+          item.type = "Repository";
+        }
+        item.updatedAt = new Date().toISOString();
+        return true;
+      }
+    } catch { /* ignore network failure */ }
+  }
+
+  const ytId = parseYouTubeId(item.url);
+  if (ytId) {
+    item.type = "Video";
+    item.thumbnail = `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/hqdefault.jpg`;
+    try {
+      const resp = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(item.url)}&format=json`);
+      if (resp.ok) {
+        const d = await resp.json();
+        if (d.title) item.title = d.title;
+        if (d.author_name && !item.notes) item.notes = `Video by ${d.author_name}`;
+        item.category = inferCategory(item.url, item.title, item.notes);
+        item.updatedAt = new Date().toISOString();
+        return true;
+      }
+    } catch { /* ignore */ }
+    return true;
+  }
+  return false;
+}
+
+// --- Extract links from drag/paste ---
+function extractLinksFromText(text) {
+  const results = [];
+  const seen = new Set();
+  const push = (url, label) => {
+    try {
+      const u = new URL(url.trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return;
+      const clean = u.href;
+      if (seen.has(clean)) return;
+      seen.add(clean);
+      results.push({ url: clean, title: (label || "").trim() });
+    } catch { /* ignore invalid */ }
+  };
+
+  // Markdown [Label](url)
+  for (const m of text.matchAll(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g)) {
+    push(m[2], m[1]);
+  }
+  // Bare URLs
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"')]+/g)) {
+    const cleaned = m[0].replace(/[.,;:!?]+$/, "");
+    push(cleaned, "");
+  }
+  return results;
+}
+
+function extractLinksFromDataTransfer(dt) {
+  const results = [];
+  const seen = new Set();
+  const push = (url, title) => {
+    try {
+      const u = new URL(url.trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return;
+      if (seen.has(u.href)) return;
+      seen.add(u.href);
+      results.push({ url: u.href, title: (title || "").trim() });
+    } catch { /* ignore */ }
+  };
+
+  const html = dt.getData("text/html");
+  if (html) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    for (const a of doc.querySelectorAll("a[href]")) {
+      push(a.getAttribute("href"), a.textContent || "");
+    }
+  }
+  const uriList = dt.getData("text/uri-list");
+  if (uriList) {
+    for (const line of uriList.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith("#")) push(trimmed, "");
+    }
+  }
+  const plain = dt.getData("text/plain");
+  if (plain) {
+    for (const item of extractLinksFromText(plain)) {
+      push(item.url, item.title);
+    }
+  }
+  return results;
+}
+
+async function addLinksAt(links, worldX, worldY) {
+  if (!links.length) return;
+  pushUndo();
+  const created = [];
+  links.forEach((entry, idx) => {
+    const existing = state.items.find(it => it.url === entry.url);
+    if (existing) {
+      state.selectedIds = new Set([existing.id]);
+      showToast(`Already on canvas: ${existing.title}`);
+      return;
+    }
+    const source = extractSource(entry.url);
+    const gh = parseGitHubRepo(entry.url);
+    const item = normalizeItem({
+      url: entry.url,
+      title: entry.title || (gh ? `${gh.owner}/${gh.repo}` : source + new URL(entry.url).pathname.replace(/\/$/, "")),
+      source,
+      license: gh ? "Checking..." : "Unknown",
+      commercial: "unknown",
+      x: snapCoord(worldX - CARD_WIDTH / 2 + idx * 36),
+      y: snapCoord(worldY - 40 + idx * 28)
+    });
+    state.items.push(item);
+    created.push(item);
+  });
+
+  if (!created.length) {
+    renderAll(false);
+    return;
+  }
+  state.selectedIds = new Set(created.map(i => i.id));
+  markDirtyAndSave();
+  renderAll(false);
+  openInspectorForSelection();
+  showToast(`Added ${created.length} link${created.length > 1 ? "s" : ""} — fetching metadata...`);
+
+  let updated = false;
+  await Promise.all(created.map(async (item) => {
+    const ok = await enrichMetadata(item);
+    if (ok) updated = true;
+    else if (item.license === "Checking...") item.license = "Unknown";
+  }));
+  if (updated || created.some(c => c.license === "Unknown")) {
+    saveLocal();
+    renderAll(false);
+    openInspectorForSelection();
+  }
+}
+
+// --- Filtering ---
+function getFilteredItems() {
+  const q = state.filters.search.trim().toLowerCase();
+  return state.items.filter(item => {
+    if (state.filters.license !== "all" && licenseBucket(item) !== state.filters.license) return false;
+    if (state.filters.category !== "all" && item.category !== state.filters.category) return false;
+    if (state.filters.source !== "all" && item.source !== state.filters.source) return false;
+    if (state.filters.type !== "all" && item.type !== state.filters.type) return false;
+    if (q) {
+      const hay = `${item.title} ${item.url} ${item.source} ${item.category} ${item.type} ${item.license} ${item.commercial} ${item.notes} ${item.tags.join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function updateFilterOptions() {
+  const counts = { all: state.items.length, mit: 0, permissive: 0, copyleft: 0, restricted: 0, unknown: 0 };
+  const cats = new Set();
+  const sources = new Set();
+  const types = new Set();
+  for (const it of state.items) {
+    counts[licenseBucket(it)]++;
+    if (it.category) cats.add(it.category);
+    if (it.source) sources.add(it.source);
+    if (it.type) types.add(it.type);
+  }
+  for (const key of Object.keys(counts)) {
+    const node = document.getElementById(`count-${key}`);
+    if (node) node.textContent = String(counts[key]);
+  }
+
+  const refill = (selectEl, label, values, current) => {
+    const sorted = [...values].sort((a, b) => a.localeCompare(b));
+    selectEl.innerHTML = `<option value="all">${label}: All</option>` +
+      sorted.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join("");
+    selectEl.value = sorted.includes(current) ? current : "all";
+  };
+  refill(el.filterCategory, "Category", cats, state.filters.category);
+  refill(el.filterSource, "Source", sources, state.filters.source);
+  refill(el.filterType, "Type", types, state.filters.type);
+  el.catSuggestions.innerHTML = [...cats].sort().map(c => `<option value="${escapeHtml(c)}"></option>`).join("");
+
+  const hasFilter = state.filters.search || state.filters.license !== "all" ||
+    state.filters.category !== "all" || state.filters.source !== "all" || state.filters.type !== "all";
+  el.btnClearFilters.hidden = !hasFilter;
+}
+
+// --- Auto Layout ---
+function groupKeyFor(item, mode) {
+  switch (mode) {
+    case "license": {
+      const b = licenseBucket(item);
+      if (b === "mit") return { key: "MIT / Commercial OK", order: 0, color: "#34d399" };
+      if (b === "permissive") return { key: `Other Permissive (${item.license})`, order: 1, color: "#60a5fa" };
+      if (b === "copyleft") return { key: `Copyleft / Check (${item.license})`, order: 2, color: "#fbbf24" };
+      if (b === "restricted") return { key: `Non-Commercial / Unlicensed`, order: 3, color: "#f87171" };
+      return { key: "Unknown License", order: 4, color: "#94a3b8" };
+    }
+    case "source":
+      return { key: item.source || "web", order: 0, color: "#38bdf8" };
+    case "category":
+      return { key: item.category || "General", order: 0, color: "#a78bfa" };
+    case "type":
+      return { key: item.type || "Website", order: 0, color: "#fbbf24" };
+    default:
+      return { key: "All Links", order: 0, color: "#38bdf8" };
+  }
+}
+
+function applyAutoLayout(mode) {
+  const items = state.items;
+  if (!items.length) return;
+  pushUndo();
+
+  if (mode === "grid") {
+    const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(items.length))));
+    const gapX = 24;
+    const gapY = 24;
+    const sorted = [...items].sort((a, b) => a.title.localeCompare(b.title));
+    sorted.forEach((item, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      item.x = 60 + col * (CARD_WIDTH + gapX);
+      item.y = 60 + row * (CARD_EST_HEIGHT + gapY);
+    });
+    state.clusters = [];
+  } else {
+    const groups = new Map();
+    for (const item of items) {
+      const meta = groupKeyFor(item, mode);
+      if (!groups.has(meta.key)) groups.set(meta.key, { ...meta, items: [] });
+      groups.get(meta.key).items.push(item);
+    }
+    const ordered = [...groups.values()].sort((a, b) =>
+      a.order !== b.order ? a.order - b.order : a.key.localeCompare(b.key)
+    );
+
+    const newClusters = [];
+    const maxRowWidth = Math.max(1060, el.viewport.clientWidth / Math.max(state.zoom, 0.7));
+    const padX = 24;
+    const padTop = 30;
+    const padBottom = 24;
+    const gapX = 22;
+    const gapY = 22;
+    let cursorX = 50;
+    let cursorY = 60;
+    let rowHeight = 0;
+
+    ordered.forEach((g, gi) => {
+      g.items.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.title.localeCompare(b.title));
+      const cols = g.items.length <= 1 ? 1 : (g.items.length <= 4 ? 2 : 3);
+      const rows = Math.ceil(g.items.length / cols);
+      const cw = padX * 2 + cols * CARD_WIDTH + (cols - 1) * gapX;
+      const ch = padTop + padBottom + rows * CARD_EST_HEIGHT + (rows - 1) * gapY;
+
+      if (cursorX > 50 && cursorX + cw > maxRowWidth) {
+        cursorX = 50;
+        cursorY += rowHeight + 48;
+        rowHeight = 0;
+      }
+
+      g.items.forEach((item, idx) => {
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        item.x = cursorX + padX + c * (CARD_WIDTH + gapX);
+        item.y = cursorY + padTop + r * (CARD_EST_HEIGHT + gapY);
+      });
+
+      const color = mode === "license" ? g.color : CLUSTER_COLORS[gi % CLUSTER_COLORS.length];
+      newClusters.push({
+        id: "cluster-" + gi,
+        title: `${g.key} (${g.items.length})`,
+        color,
+        x: cursorX,
+        y: cursorY,
+        w: cw,
+        h: ch
+      });
+      cursorX += cw + 40;
+      rowHeight = Math.max(rowHeight, ch);
+    });
+    state.clusters = newClusters;
+  }
+
+  markDirtyAndSave();
+  renderAll(true);
+  fitView();
+  showToast(`Organized by ${mode}`);
+}
+
+// --- Rendering ---
+function applyTransform() {
+  el.world.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  const gridPx = Math.max(12, 28 * state.zoom);
+  el.gridBg.style.backgroundSize = `${gridPx}px ${gridPx}px`;
+  el.gridBg.style.backgroundPosition = `${state.panX}px ${state.panY}px`;
+  el.btnZoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
+  drawMinimap();
+}
+
+function renderClusters() {
+  el.clustersLayer.innerHTML = state.clusters.map(c => `
+    <div class="cluster-frame" style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;border-color:${escapeHtml(c.color)}55;background:${escapeHtml(c.color)}0d;">
+      <div class="cluster-header" style="border-color:${escapeHtml(c.color)}66;">
+        <span class="cluster-dot" style="background:${escapeHtml(c.color)};"></span>
+        <span>${escapeHtml(c.title)}</span>
+      </div>
+    </div>
+  `).join("");
+}
+
+function badgeClassFor(item) {
+  return licenseBucket(item);
+}
+
+function renderCanvas(animate = false) {
+  renderClusters();
+  const visible = getFilteredItems();
+  const visibleIds = new Set(visible.map(i => i.id));
+  el.canvasEmpty.hidden = visible.length > 0;
+
+  el.cardsLayer.innerHTML = state.items.map(item => {
+    const selected = state.selectedIds.has(item.id);
+    const dimmed = !visibleIds.has(item.id);
+    const bCls = badgeClassFor(item);
+    const commText = item.commercial === "yes" ? "Commercial OK" : (item.commercial === "copyleft" ? "Copyleft" : (item.commercial === "no" ? "Restricted" : "Check"));
+    const thumbHtml = item.thumbnail ? `<img class="card-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />` : "";
+    const starsHtml = item.stars !== null ? `<span class="badge stars">&#9733; ${item.stars.toLocaleString()}</span>` : "";
+    const tagsHtml = item.tags.length
+      ? `<div class="card-tags">${item.tags.slice(0, 5).map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join("")}</div>`
+      : "";
+    return `
+      <article class="link-card${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}${animate ? " animating" : ""}"
+        data-id="${escapeHtml(item.id)}"
+        style="left:${item.x}px;top:${item.y}px;--card-accent:${escapeHtml(item.color)};">
+        ${thumbHtml}
+        <div class="card-head">
+          ${item.favicon ? `<img class="card-favicon" src="${escapeHtml(item.favicon)}" alt="" loading="lazy" />` : ""}
+          <div class="card-title-wrap">
+            <div class="card-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+            <div class="card-source">${escapeHtml(item.source)}${item.language ? " &middot; " + escapeHtml(item.language) : ""}</div>
+          </div>
+          <div class="card-actions">
+            <a class="card-action-btn" href="${escapeHtml(safeHref(item.url))}" target="_blank" rel="noopener noreferrer" title="Open URL">&#8599;</a>
+            <button class="card-action-btn del" data-action="delete" data-id="${escapeHtml(item.id)}" title="Delete">&times;</button>
+          </div>
+        </div>
+        <div class="card-badges">
+          <span class="badge ${bCls}" title="${escapeHtml(commercialLabel(item.commercial))}">${escapeHtml(item.license)} &middot; ${commText}</span>
+          <span class="badge cat">${escapeHtml(item.category)}</span>
+          <span class="badge type">${escapeHtml(item.type)}</span>
+          ${starsHtml}
+        </div>
+        ${item.notes ? `<div class="card-notes">${escapeHtml(item.notes)}</div>` : ""}
+        ${tagsHtml}
+      </article>
+    `;
+  }).join("");
+
+  if (animate) {
+    setTimeout(() => {
+      el.cardsLayer.querySelectorAll(".link-card.animating").forEach(n => n.classList.remove("animating"));
+    }, 320);
+  }
+  applyTransform();
+}
+
+function renderList() {
+  const items = getFilteredItems();
+  const dir = state.sort.dir === "asc" ? 1 : -1;
+  const f = state.sort.field;
+  items.sort((a, b) => {
+    if (f === "stars") return ((a.stars || -1) - (b.stars || -1)) * dir;
+    if (f === "tags") return a.tags.join(",").localeCompare(b.tags.join(",")) * dir;
+    return String(a[f] || "").localeCompare(String(b[f] || "")) * dir;
+  });
+
+  document.querySelectorAll(".data-table th[data-sort]").forEach(th => {
+    const ind = th.querySelector(".sort-ind");
+    ind.textContent = th.dataset.sort === f ? (dir > 0 ? "▲" : "▼") : "";
+  });
+
+  el.listTbody.innerHTML = items.map(item => {
+    const bCls = badgeClassFor(item);
+    const sel = state.selectedIds.has(item.id) ? "selected" : "";
+    return `
+      <tr class="${sel}" data-id="${escapeHtml(item.id)}">
+        <td>
+          <div class="table-title-cell">
+            ${item.favicon ? `<img class="card-favicon" src="${escapeHtml(item.favicon)}" alt="" />` : ""}
+            <a href="${escapeHtml(safeHref(item.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title)}</a>
+          </div>
+        </td>
+        <td>${escapeHtml(item.source)}</td>
+        <td><span class="badge cat">${escapeHtml(item.category)}</span></td>
+        <td><span class="badge type">${escapeHtml(item.type)}</span></td>
+        <td><span class="badge ${bCls}">${escapeHtml(item.license)}</span></td>
+        <td>${escapeHtml(commercialLabel(item.commercial))}</td>
+        <td>${item.stars !== null ? item.stars.toLocaleString() : "—"}</td>
+        <td>${item.tags.map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join(" ")}</td>
+        <td>${formatDate(item.updatedAt)}</td>
+        <td>
+          <div class="row-actions">
+            <button class="btn compact" data-row-action="locate" data-id="${escapeHtml(item.id)}">Locate</button>
+            <button class="btn compact" data-row-action="edit" data-id="${escapeHtml(item.id)}">Edit</button>
+            <button class="btn compact btn-danger" data-row-action="delete" data-id="${escapeHtml(item.id)}">&times;</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("") || `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:28px;">No links match your filters.</td></tr>`;
+}
+
+function renderAll(animate = false) {
+  updateFilterOptions();
+  renderCanvas(animate);
+  renderList();
+}
+
+function drawMinimap() {
+  const canvas = el.minimapCanvas;
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!state.items.length) return;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const it of state.items) {
+    minX = Math.min(minX, it.x);
+    minY = Math.min(minY, it.y);
+    maxX = Math.max(maxX, it.x + CARD_WIDTH);
+    maxY = Math.max(maxY, it.y + CARD_EST_HEIGHT);
+  }
+  const vw = el.viewport.clientWidth / state.zoom;
+  const vh = el.viewport.clientHeight / state.zoom;
+  const vx = -state.panX / state.zoom;
+  const vy = -state.panY / state.zoom;
+  minX = Math.min(minX, vx) - 100;
+  minY = Math.min(minY, vy) - 100;
+  maxX = Math.max(maxX, vx + vw) + 100;
+  maxY = Math.max(maxY, vy + vh) + 100;
+  const scale = Math.min(W / (maxX - minX), H / (maxY - minY));
+  const mapX = x => (x - minX) * scale;
+  const mapY = y => (y - minY) * scale;
+
+  for (const c of state.clusters) {
+    ctx.strokeStyle = c.color + "88";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(mapX(c.x), mapY(c.y), c.w * scale, c.h * scale);
+  }
+  for (const it of state.items) {
+    ctx.fillStyle = state.selectedIds.has(it.id) ? "#ffffff" : (it.color || "#38bdf8");
+    ctx.fillRect(mapX(it.x), mapY(it.y), Math.max(4, CARD_WIDTH * scale), Math.max(3, CARD_EST_HEIGHT * scale * 0.7));
+  }
+  ctx.strokeStyle = "#38bdf8";
+  ctx.fillStyle = "rgba(56,189,248,0.12)";
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(mapX(vx), mapY(vy), vw * scale, vh * scale);
+  ctx.strokeRect(mapX(vx), mapY(vy), vw * scale, vh * scale);
+
+  el.minimap._bounds = { minX, minY, scale };
+}
+
+function fitView(targetItems = null) {
+  const list = targetItems || getFilteredItems();
+  const useItems = list.length ? list : state.items;
+  if (!useItems.length) {
+    state.zoom = 1;
+    state.panX = 40;
+    state.panY = 40;
+    applyTransform();
+    return;
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const it of useItems) {
+    minX = Math.min(minX, it.x);
+    minY = Math.min(minY, it.y);
+    maxX = Math.max(maxX, it.x + CARD_WIDTH);
+    maxY = Math.max(maxY, it.y + CARD_EST_HEIGHT);
+  }
+  for (const c of state.clusters) {
+    if (targetItems) break;
+    minX = Math.min(minX, c.x);
+    minY = Math.min(minY, c.y);
+    maxX = Math.max(maxX, c.x + c.w);
+    maxY = Math.max(maxY, c.y + c.h);
+  }
+  const pad = 48;
+  const vw = Math.max(200, el.viewport.clientWidth - pad * 2);
+  const vh = Math.max(200, el.viewport.clientHeight - pad * 2);
+  const cw = Math.max(100, maxX - minX);
+  const ch = Math.max(100, maxY - minY);
+  state.zoom = Math.max(MIN_ZOOM, Math.min(1.15, Math.min(vw / cw, vh / ch)));
+  state.panX = (el.viewport.clientWidth - cw * state.zoom) / 2 - minX * state.zoom;
+  state.panY = (el.viewport.clientHeight - ch * state.zoom) / 2 - minY * state.zoom;
+  applyTransform();
+  saveLocal();
+}
+
+function zoomAt(factor, clientX, clientY) {
+  const rect = el.viewport.getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const beforeX = (px - state.panX) / state.zoom;
+  const beforeY = (py - state.panY) / state.zoom;
+  state.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, state.zoom * factor));
+  state.panX = px - beforeX * state.zoom;
+  state.panY = py - beforeY * state.zoom;
+  applyTransform();
+  saveLocal();
+}
+
+function setViewMode(mode) {
+  state.viewMode = mode;
+  const isCanvas = mode === "canvas";
+  el.viewport.hidden = !isCanvas;
+  el.listView.hidden = isCanvas;
+  el.btnViewCanvas.classList.toggle("active", isCanvas);
+  el.btnViewCanvas.setAttribute("aria-selected", String(isCanvas));
+  el.btnViewList.classList.toggle("active", !isCanvas);
+  el.btnViewList.setAttribute("aria-selected", String(!isCanvas));
+  if (isCanvas) applyTransform();
+  saveLocal();
+}
+
+// --- Inspector ---
+function getSingleSelected() {
+  if (state.selectedIds.size !== 1) return null;
+  const id = [...state.selectedIds][0];
+  return state.items.find(i => i.id === id) || null;
+}
+
+function openInspectorForSelection() {
+  const item = getSingleSelected();
+  if (!item) {
+    el.inspector.hidden = true;
+    return;
+  }
+  el.inspector.hidden = false;
+  el.inpTitle.value = item.title;
+  el.inpUrl.value = item.url;
+  el.inpSource.value = item.source;
+  el.inpType.value = item.type;
+  el.inpCategory.value = item.category;
+  el.inpColor.value = item.color || "#38bdf8";
+  el.inpLicense.value = item.license;
+  el.inpCommercial.value = item.commercial;
+  el.inpTags.value = item.tags.join(", ");
+  el.inpNotes.value = item.notes;
+  el.btnOpenLink.href = safeHref(item.url);
+  el.inspectorMeta.textContent =
+    `Position: (${Math.round(item.x)}, ${Math.round(item.y)}) · Stars: ${item.stars ?? "—"} · Updated: ${formatDate(item.updatedAt)}`;
+}
+
+function deleteSelected() {
+  if (!state.selectedIds.size) return;
+  pushUndo();
+  const count = state.selectedIds.size;
+  state.items = state.items.filter(i => !state.selectedIds.has(i.id));
+  state.selectedIds.clear();
+  el.inspector.hidden = true;
+  markDirtyAndSave();
+  renderAll(false);
+  showToast(`Deleted ${count} link${count > 1 ? "s" : ""}`);
+}
+
+// --- GitHub Sync ---
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64) {
+  const bin = atob(b64.replace(/\s+/g, ""));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function setSyncFeedback(msg, kind = "") {
+  el.syncFeedback.textContent = msg;
+  el.syncFeedback.className = "sync-feedback " + kind;
+}
+
+async function pullFromGitHub() {
+  const { repo, branch, path, token } = state.sync;
+  updateStatusBadge("busy", "Pulling...");
+  setSyncFeedback("Pulling from GitHub...");
+  const headers = { Accept: "application/vnd.github+json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  try {
+    const resp = await fetch(`https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`, { headers });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const payload = await resp.json();
+    const parsed = JSON.parse(base64ToUtf8(payload.content));
+    state.repoSha = payload.sha;
+    state.items = (parsed.items || []).map(normalizeItem);
+    state.clusters = parsed.clusters || [];
+    state.updatedAt = parsed.updatedAt || new Date().toISOString();
+    state.dirty = false;
+    saveLocal();
+    renderAll(true);
+    updateStatusBadge("synced", "Synced with Git");
+    setSyncFeedback(`Pulled ${state.items.length} links from ${repo}@${branch}.`, "ok");
+  } catch (err) {
+    updateStatusBadge("error", "Pull failed");
+    setSyncFeedback(`Pull failed: ${err.message}`, "err");
+  }
+}
+
+async function pushToGitHub({ silent = false } = {}) {
+  const { repo, branch, path, token } = state.sync;
+  if (!token) {
+    if (!silent) setSyncFeedback("Add a GitHub fine-grained token (Contents: Read & Write) to push.", "err");
+    return;
+  }
+  updateStatusBadge("busy", "Pushing...");
+  if (!silent) setSyncFeedback("Pushing data/links.json to GitHub...");
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json"
+  };
+  try {
+    // Refresh SHA first so concurrent updates do not fail with 409
+    const metaResp = await fetch(`https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`, { headers });
+    let sha = state.repoSha;
+    if (metaResp.ok) {
+      const meta = await metaResp.json();
+      sha = meta.sha;
+    }
+    const content = JSON.stringify(serializeData(), null, 2) + "\n";
+    const putResp = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        message: `Update links (${state.items.length} items)`,
+        content: utf8ToBase64(content),
+        branch,
+        ...(sha ? { sha } : {})
+      })
+    });
+    if (!putResp.ok) {
+      const txt = await putResp.text();
+      throw new Error(`HTTP ${putResp.status}: ${txt.slice(0, 120)}`);
+    }
+    const res = await putResp.json();
+    state.repoSha = res.content?.sha || sha;
+    state.dirty = false;
+    saveLocal();
+    updateStatusBadge("synced", "Synced with Git");
+    setSyncFeedback(`Pushed ${state.items.length} links to ${repo}@${branch}.`, "ok");
+    if (!silent) showToast("Committed links.json to GitHub");
+  } catch (err) {
+    updateStatusBadge("error", "Sync error");
+    setSyncFeedback(`Push failed: ${err.message}`, "err");
+  }
+}
+
+// --- Load initial data ---
+async function initData() {
+  loadSyncSettings();
+  try {
+    const viewRaw = localStorage.getItem(STORAGE_KEY_VIEW);
+    if (viewRaw) {
+      const v = JSON.parse(viewRaw);
+      state.viewMode = v.viewMode || "canvas";
+      state.zoom = typeof v.zoom === "number" ? v.zoom : 1;
+      state.panX = typeof v.panX === "number" ? v.panX : 40;
+      state.panY = typeof v.panY === "number" ? v.panY : 30;
+      state.snap = !!v.snap;
+      el.btnSnap.setAttribute("aria-pressed", String(state.snap));
+    }
+  } catch { /* ignore */ }
+
+  let usedLocal = false;
+  try {
+    const localRaw = localStorage.getItem(STORAGE_KEY_DATA);
+    if (localRaw) {
+      const parsed = JSON.parse(localRaw);
+      if (parsed.dirty && parsed.data && Array.isArray(parsed.data.items)) {
+        state.items = parsed.data.items.map(normalizeItem);
+        state.clusters = parsed.data.clusters || [];
+        state.updatedAt = parsed.data.updatedAt || new Date().toISOString();
+        state.dirty = true;
+        state.repoSha = parsed.repoSha || null;
+        usedLocal = true;
+        updateStatusBadge("local", "Unsaved changes");
+      }
+    }
+  } catch { /* ignore */ }
+
+  if (!usedLocal) {
+    try {
+      const resp = await fetch("./data/links.json", { cache: "no-store" });
+      if (resp.ok) {
+        const repoData = await resp.json();
+        state.items = (repoData.items || []).map(normalizeItem);
+        state.clusters = repoData.clusters || [];
+        state.updatedAt = repoData.updatedAt || new Date().toISOString();
+        state.dirty = false;
+        updateStatusBadge("synced", "Synced");
+      }
+    } catch (err) {
+      console.warn("Could not load ./data/links.json:", err);
+      updateStatusBadge("local", "Offline / local");
+    }
+  }
+
+  setViewMode(state.viewMode);
+  renderAll(false);
+  if (!localStorage.getItem(STORAGE_KEY_VIEW)) fitView();
+}
+
+// --- Wire interactions ---
+function bindEvents() {
+  // Quick add URL
+  el.quickAddForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const raw = el.quickAddInput.value.trim();
+    if (!raw) return;
+    const links = extractLinksFromText(raw);
+    if (!links.length) {
+      showToast("Enter a valid http(s) URL");
+      return;
+    }
+    el.quickAddInput.value = "";
+    const cx = (el.viewport.clientWidth / 2 - state.panX) / state.zoom;
+    const cy = (el.viewport.clientHeight / 2 - state.panY) / state.zoom;
+    addLinksAt(links, cx, cy);
+  });
+
+  // Search & filters
+  el.searchInput.addEventListener("input", () => {
+    state.filters.search = el.searchInput.value;
+    renderAll(false);
+  });
+  el.licensePills.addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill");
+    if (!btn) return;
+    state.filters.license = btn.dataset.license;
+    el.licensePills.querySelectorAll(".pill").forEach(p => p.classList.toggle("active", p === btn));
+    renderAll(false);
+  });
+  el.filterCategory.addEventListener("change", () => { state.filters.category = el.filterCategory.value; renderAll(false); });
+  el.filterSource.addEventListener("change", () => { state.filters.source = el.filterSource.value; renderAll(false); });
+  el.filterType.addEventListener("change", () => { state.filters.type = el.filterType.value; renderAll(false); });
+  el.btnClearFilters.addEventListener("click", () => {
+    state.filters = { search: "", license: "all", category: "all", source: "all", type: "all" };
+    el.searchInput.value = "";
+    el.licensePills.querySelectorAll(".pill").forEach(p => p.classList.toggle("active", p.dataset.license === "all"));
+    renderAll(false);
+  });
+
+  // View toggle
+  el.btnViewCanvas.addEventListener("click", () => setViewMode("canvas"));
+  el.btnViewList.addEventListener("click", () => setViewMode("list"));
+
+  // Layout / undo / fit / snap
+  el.btnApplyLayout.addEventListener("click", () => applyAutoLayout(el.layoutSelect.value));
+  el.btnUndo.addEventListener("click", undo);
+  el.btnFit.addEventListener("click", () => fitView());
+  el.btnZoomFit.addEventListener("click", () => fitView());
+  el.btnSnap.addEventListener("click", () => {
+    state.snap = !state.snap;
+    el.btnSnap.setAttribute("aria-pressed", String(state.snap));
+    saveLocal();
+    showToast(state.snap ? "Grid snap ON (24px)" : "Grid snap OFF");
+  });
+
+  // Zoom controls
+  el.btnZoomIn.addEventListener("click", () => {
+    const r = el.viewport.getBoundingClientRect();
+    zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2);
+  });
+  el.btnZoomOut.addEventListener("click", () => {
+    const r = el.viewport.getBoundingClientRect();
+    zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2);
+  });
+  el.btnZoomReset.addEventListener("click", () => {
+    state.zoom = 1;
+    applyTransform();
+    saveLocal();
+  });
+
+  // Wheel pan/zoom on canvas
+  el.viewport.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      const factor = Math.exp(-e.deltaY * 0.008);
+      zoomAt(factor, e.clientX, e.clientY);
+    } else if (Math.abs(e.deltaX) > 0 || Math.abs(e.deltaY) > 0) {
+      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+      if (e.shiftKey) {
+        state.panX -= e.deltaY;
+        state.panY -= e.deltaX;
+        applyTransform();
+        saveLocal();
+      } else {
+        zoomAt(factor, e.clientX, e.clientY);
+      }
+    }
+  }, { passive: false });
+
+  // Track pointer for paste target + canvas drag / marquee / card drag
+  let interaction = null;
+  el.viewport.addEventListener("pointermove", (e) => {
+    state.lastPointerWorld = clientToWorld(e.clientX, e.clientY);
+    if (!interaction) return;
+    if (interaction.kind === "pan") {
+      state.panX = interaction.origPanX + (e.clientX - interaction.startX);
+      state.panY = interaction.origPanY + (e.clientY - interaction.startY);
+      applyTransform();
+    } else if (interaction.kind === "cards") {
+      const dx = (e.clientX - interaction.startX) / state.zoom;
+      const dy = (e.clientY - interaction.startY) / state.zoom;
+      if (!interaction.moved && Math.hypot(e.clientX - interaction.startX, e.clientY - interaction.startY) > 3) {
+        pushUndo();
+        interaction.moved = true;
+      }
+      for (const entry of interaction.items) {
+        entry.item.x = snapCoord(entry.origX + dx);
+        entry.item.y = snapCoord(entry.origY + dy);
+        if (entry.node) {
+          entry.node.style.left = entry.item.x + "px";
+          entry.node.style.top = entry.item.y + "px";
+        }
+      }
+      drawMinimap();
+    } else if (interaction.kind === "marquee") {
+      const r = el.viewport.getBoundingClientRect();
+      const x1 = Math.min(interaction.startX, e.clientX) - r.left;
+      const y1 = Math.min(interaction.startY, e.clientY) - r.top;
+      const x2 = Math.max(interaction.startX, e.clientX) - r.left;
+      const y2 = Math.max(interaction.startY, e.clientY) - r.top;
+      el.marqueeBox.hidden = false;
+      el.marqueeBox.style.left = x1 + "px";
+      el.marqueeBox.style.top = y1 + "px";
+      el.marqueeBox.style.width = (x2 - x1) + "px";
+      el.marqueeBox.style.height = (y2 - y1) + "px";
+    }
+  });
+
+  el.viewport.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".zoom-controls, .minimap, .card-actions")) return;
+    const cardNode = e.target.closest(".link-card");
+    if (cardNode && e.button === 0 && !state.spaceDown) {
+      const id = cardNode.dataset.id;
+      if (e.shiftKey) {
+        if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+        else state.selectedIds.add(id);
+      } else if (!state.selectedIds.has(id)) {
+        state.selectedIds = new Set([id]);
+      }
+      cardNode.classList.add("dragging");
+      el.cardsLayer.querySelectorAll(".link-card").forEach(n => {
+        n.classList.toggle("selected", state.selectedIds.has(n.dataset.id));
+      });
+      const dragItems = [...state.selectedIds].map(selId => {
+        const it = state.items.find(x => x.id === selId);
+        const node = el.cardsLayer.querySelector(`.link-card[data-id="${CSS.escape(selId)}"]`);
+        return it ? { item: it, node, origX: it.x, origY: it.y } : null;
+      }).filter(Boolean);
+      interaction = { kind: "cards", startX: e.clientX, startY: e.clientY, items: dragItems, moved: false };
+      el.viewport.setPointerCapture(e.pointerId);
+      openInspectorForSelection();
+      return;
+    }
+
+    if (e.button === 1 || state.spaceDown || (e.button === 0 && !e.shiftKey)) {
+      if (e.button === 0 && !state.spaceDown && (e.target === el.viewport || e.target === el.gridBg)) {
+        state.selectedIds.clear();
+        openInspectorForSelection();
+        el.cardsLayer.querySelectorAll(".link-card.selected").forEach(n => n.classList.remove("selected"));
+      }
+      interaction = { kind: "pan", startX: e.clientX, startY: e.clientY, origPanX: state.panX, origPanY: state.panY };
+      el.viewport.classList.add("panning");
+      el.viewport.setPointerCapture(e.pointerId);
+    } else if (e.button === 0 && e.shiftKey) {
+      interaction = { kind: "marquee", startX: e.clientX, startY: e.clientY };
+      el.viewport.setPointerCapture(e.pointerId);
+    }
+  });
+
+  const endInteraction = (e) => {
+    if (!interaction) return;
+    if (interaction.kind === "pan") {
+      el.viewport.classList.remove("panning");
+      saveLocal();
+    } else if (interaction.kind === "cards") {
+      el.cardsLayer.querySelectorAll(".link-card.dragging").forEach(n => n.classList.remove("dragging"));
+      if (interaction.moved) {
+        markDirtyAndSave();
+        openInspectorForSelection();
+      }
+    } else if (interaction.kind === "marquee") {
+      el.marqueeBox.hidden = true;
+      const w1 = clientToWorld(Math.min(interaction.startX, e.clientX), Math.min(interaction.startY, e.clientY));
+      const w2 = clientToWorld(Math.max(interaction.startX, e.clientX), Math.max(interaction.startY, e.clientY));
+      state.selectedIds = new Set();
+      for (const it of state.items) {
+        if (it.x + CARD_WIDTH >= w1.x && it.x <= w2.x && it.y + CARD_EST_HEIGHT >= w1.y && it.y <= w2.y) {
+          state.selectedIds.add(it.id);
+        }
+      }
+      renderCanvas(false);
+      openInspectorForSelection();
+    }
+    interaction = null;
+  };
+  el.viewport.addEventListener("pointerup", endInteraction);
+  el.viewport.addEventListener("pointercancel", endInteraction);
+
+  // Card delete button
+  el.cardsLayer.addEventListener("click", (e) => {
+    const delBtn = e.target.closest("[data-action='delete']");
+    if (!delBtn) return;
+    e.stopPropagation();
+    state.selectedIds = new Set([delBtn.dataset.id]);
+    deleteSelected();
+  });
+
+  // Minimap click-to-pan
+  el.minimap.addEventListener("pointerdown", (e) => {
+    const b = el.minimap._bounds;
+    if (!b) return;
+    const rect = el.minimapCanvas.getBoundingClientRect();
+    const wx = b.minX + (e.clientX - rect.left) * (el.minimapCanvas.width / rect.width) / b.scale;
+    const wy = b.minY + (e.clientY - rect.top) * (el.minimapCanvas.height / rect.height) / b.scale;
+    state.panX = el.viewport.clientWidth / 2 - wx * state.zoom;
+    state.panY = el.viewport.clientHeight / 2 - wy * state.zoom;
+    applyTransform();
+    saveLocal();
+  });
+
+  // External link drag-and-drop onto canvas (places card at EXACT drop spot!)
+  let dragDepth = 0;
+  const onDragEnter = (e) => {
+    if (!el.syncModal.hidden) return;
+    dragDepth++;
+    el.dropOverlay.hidden = false;
+  };
+  const onDragOver = (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    const rect = el.viewport.getBoundingClientRect();
+    el.dropCrosshair.style.left = (e.clientX - rect.left) + "px";
+    el.dropCrosshair.style.top = (e.clientY - rect.top) + "px";
+    el.dropOverlay.hidden = false;
+  };
+  const onDragLeave = () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) el.dropOverlay.hidden = true;
+  };
+  const onDrop = (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    el.dropOverlay.hidden = true;
+    const links = extractLinksFromDataTransfer(e.dataTransfer);
+    if (!links.length) {
+      showToast("No valid web link found in dropped item");
+      return;
+    }
+    if (state.viewMode !== "canvas") setViewMode("canvas");
+    const pos = clientToWorld(e.clientX, e.clientY);
+    addLinksAt(links, pos.x, pos.y);
+  };
+  el.viewport.addEventListener("dragenter", onDragEnter);
+  el.viewport.addEventListener("dragover", onDragOver);
+  el.viewport.addEventListener("dragleave", onDragLeave);
+  el.viewport.addEventListener("drop", onDrop);
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    if (e.target.closest("#canvas-viewport")) return;
+    e.preventDefault();
+    el.dropOverlay.hidden = true;
+    const links = extractLinksFromDataTransfer(e.dataTransfer);
+    if (links.length) {
+      const cx = (el.viewport.clientWidth / 2 - state.panX) / state.zoom;
+      const cy = (el.viewport.clientHeight / 2 - state.panY) / state.zoom;
+      addLinksAt(links, cx, cy);
+    }
+  });
+
+  // Global paste anywhere outside form inputs
+  document.addEventListener("paste", (e) => {
+    const active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) {
+      return;
+    }
+    const text = (e.clipboardData || window.clipboardData)?.getData("text/plain") || "";
+    const links = extractLinksFromText(text);
+    if (!links.length) return;
+    e.preventDefault();
+    const target = state.lastPointerWorld || {
+      x: (el.viewport.clientWidth / 2 - state.panX) / state.zoom,
+      y: (el.viewport.clientHeight / 2 - state.panY) / state.zoom
+    };
+    addLinksAt(links, target.x, target.y);
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    const typing = document.activeElement &&
+      ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+    if (e.code === "Space" && !typing) {
+      state.spaceDown = true;
+      el.viewport.classList.add("space-ready");
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing) {
+      e.preventDefault();
+      undo();
+    } else if (e.key === "Escape") {
+      if (!el.syncModal.hidden) el.syncModal.hidden = true;
+      else if (!el.inspector.hidden) {
+        state.selectedIds.clear();
+        el.inspector.hidden = true;
+        renderCanvas(false);
+      }
+    } else if (!typing && (e.key === "Delete" || e.key === "Backspace")) {
+      deleteSelected();
+    } else if (!typing && e.key.toLowerCase() === "f") {
+      fitView();
+    } else if (!typing && e.key.toLowerCase() === "g") {
+      el.btnSnap.click();
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space") {
+      state.spaceDown = false;
+      el.viewport.classList.remove("space-ready");
+    }
+  });
+
+  // List sorting & actions
+  document.querySelectorAll(".data-table th[data-sort]").forEach(th => {
+    th.addEventListener("click", () => {
+      const f = th.dataset.sort;
+      if (state.sort.field === f) state.sort.dir = state.sort.dir === "asc" ? "desc" : "asc";
+      else { state.sort.field = f; state.sort.dir = f === "stars" ? "desc" : "asc"; }
+      renderList();
+    });
+  });
+  el.listTbody.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-row-action]");
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const item = state.items.find(i => i.id === id);
+    if (!item) return;
+    if (btn.dataset.rowAction === "locate") {
+      state.selectedIds = new Set([id]);
+      setViewMode("canvas");
+      fitView([item]);
+      renderCanvas(false);
+      openInspectorForSelection();
+    } else if (btn.dataset.rowAction === "edit") {
+      state.selectedIds = new Set([id]);
+      openInspectorForSelection();
+      renderList();
+    } else if (btn.dataset.rowAction === "delete") {
+      state.selectedIds = new Set([id]);
+      deleteSelected();
+    }
+  });
+
+  // Inspector edits
+  el.btnCloseInspector.addEventListener("click", () => {
+    el.inspector.hidden = true;
+    state.selectedIds.clear();
+    renderCanvas(false);
+  });
+  const syncFromInspector = () => {
+    const item = getSingleSelected();
+    if (!item) return;
+    item.title = el.inpTitle.value.trim() || item.url;
+    item.url = el.inpUrl.value.trim() || item.url;
+    item.source = el.inpSource.value.trim() || extractSource(item.url);
+    item.favicon = faviconFor(item.source);
+    item.type = el.inpType.value;
+    item.category = el.inpCategory.value.trim() || "General";
+    item.color = el.inpColor.value;
+    item.license = el.inpLicense.value.trim() || "Unknown";
+    item.commercial = el.inpCommercial.value;
+    item.tags = el.inpTags.value.split(",").map(t => t.trim()).filter(Boolean);
+    item.notes = el.inpNotes.value;
+    item.updatedAt = new Date().toISOString();
+    el.btnOpenLink.href = safeHref(item.url);
+    markDirtyAndSave();
+    renderAll(false);
+  };
+  el.inspectorForm.addEventListener("input", syncFromInspector);
+  el.inspectorForm.addEventListener("change", syncFromInspector);
+  el.btnRefreshMeta.addEventListener("click", async () => {
+    const item = getSingleSelected();
+    if (!item) return;
+    showToast("Refreshing metadata...");
+    const ok = await enrichMetadata(item);
+    markDirtyAndSave();
+    renderAll(false);
+    openInspectorForSelection();
+    showToast(ok ? "Metadata updated" : "No additional metadata found");
+  });
+  el.btnDeleteCard.addEventListener("click", deleteSelected);
+
+  // Sync modal
+  el.btnSyncModal.addEventListener("click", () => { el.syncModal.hidden = false; });
+  el.btnCloseModal.addEventListener("click", () => { el.syncModal.hidden = true; });
+  el.syncModal.addEventListener("click", (e) => {
+    if (e.target === el.syncModal) el.syncModal.hidden = true;
+  });
+  el.btnSaveSync.addEventListener("click", () => {
+    state.sync = {
+      repo: el.syncRepo.value.trim() || DEFAULT_REPO,
+      branch: el.syncBranch.value.trim() || DEFAULT_BRANCH,
+      path: el.syncPath.value.trim() || DEFAULT_PATH,
+      token: el.syncToken.value.trim(),
+      autoPush: el.syncAuto.checked
+    };
+    localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(state.sync));
+    setSyncFeedback("Sync settings saved in browser localStorage.", "ok");
+  });
+  el.btnPullGit.addEventListener("click", () => { el.btnSaveSync.click(); pullFromGitHub(); });
+  el.btnPushGit.addEventListener("click", () => { el.btnSaveSync.click(); pushToGitHub(); });
+
+  el.btnExportJson.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(serializeData(), null, 2) + "\n"], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "links.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast("Exported links.json");
+  });
+  el.btnCopyJson.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(serializeData(), null, 2));
+      showToast("Copied JSON to clipboard");
+    } catch {
+      setSyncFeedback("Clipboard copy denied by browser.", "err");
+    }
+  });
+  const handleImport = (file, replace) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        const incoming = (parsed.items || []).map(normalizeItem);
+        pushUndo();
+        if (replace) {
+          state.items = incoming;
+          state.clusters = parsed.clusters || [];
+        } else {
+          const urls = new Set(state.items.map(i => i.url));
+          for (const it of incoming) {
+            if (!urls.has(it.url)) {
+              state.items.push(it);
+              urls.add(it.url);
+            }
+          }
+        }
+        markDirtyAndSave();
+        renderAll(true);
+        fitView();
+        setSyncFeedback(`Imported ${incoming.length} links (${replace ? "replace" : "merge"}).`, "ok");
+      } catch (err) {
+        setSyncFeedback(`Invalid JSON: ${err.message}`, "err");
+      }
+    };
+    reader.readAsText(file);
+  };
+  el.inputImportMerge.addEventListener("change", (e) => { handleImport(e.target.files[0], false); e.target.value = ""; });
+  el.inputImportReplace.addEventListener("change", (e) => { handleImport(e.target.files[0], true); e.target.value = ""; });
+  el.btnResetRepo.addEventListener("click", () => {
+    localStorage.removeItem(STORAGE_KEY_DATA);
+    state.dirty = false;
+    pullFromGitHub();
+  });
+
+  window.addEventListener("resize", () => applyTransform());
+}
+
+// --- Boot ---
+bindEvents();
+initData();
