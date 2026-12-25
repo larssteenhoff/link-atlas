@@ -10,10 +10,10 @@ const DEFAULT_REPO = "larssteenhoff/link-atlas";
 const DEFAULT_BRANCH = "main";
 const DEFAULT_PATH = "data/links.json";
 
-const CARD_WIDTH = 276;
+const CARD_WIDTH = 304;
 const CARD_EST_HEIGHT = 205;
 const GRID_SNAP = 24;
-const MIN_ZOOM = 0.2;
+const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 2.5;
 
 const PERMISSIVE_LICENSES = new Set([

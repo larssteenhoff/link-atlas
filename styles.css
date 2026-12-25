@@ -415,7 +415,7 @@ html, body {
 /* Spatial Link Card */
 .link-card {
   position: absolute;
-  width: 276px;
+  width: 304px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-top: 3px solid var(--card-accent, var(--accent));
