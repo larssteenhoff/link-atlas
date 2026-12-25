@@ -58,7 +58,7 @@ const state = {
     branch: DEFAULT_BRANCH,
     path: DEFAULT_PATH,
     token: "",
-    autoPush: false
+    autoPush: true
   }
 };
 
@@ -344,7 +344,7 @@ function normalizeItem(raw) {
     notes: String(raw.notes || ""),
     stars: typeof raw.stars === "number" ? raw.stars : null,
     language: raw.language || "",
-    thumbnail: raw.thumbnail || "",
+    thumbnail: raw.thumbnail || defaultGithubThumb(url),
     media: Array.isArray(raw.media)
       ? raw.media.filter(m => m && m.url && (m.type === "photo" || m.type === "video"))
           .map(m => ({ type: m.type, url: String(m.url), poster: m.poster ? String(m.poster) : "" }))
@@ -399,6 +399,15 @@ function parseGitHubRepo(url) {
   }
 }
 
+function githubPreviewUrl(gh) {
+  return `https://opengraph.githubassets.com/1/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`;
+}
+
+function defaultGithubThumb(url) {
+  const gh = parseGitHubRepo(url);
+  return gh ? githubPreviewUrl(gh) : "";
+}
+
 function parseXStatus(url) {
   try {
     const u = new URL(url);
@@ -448,6 +457,7 @@ async function enrichMetadata(item) {
           item.tags = [...merged];
         }
         item.category = inferCategory(item.url, item.title, item.notes);
+        if (!item.thumbnail) item.thumbnail = githubPreviewUrl(gh);
         if (/shader|glsl|hlsl|wgsl/i.test(`${item.title} ${item.notes} ${item.language}`)) {
           item.type = "Shader";
         } else {
@@ -493,6 +503,7 @@ async function enrichMetadata(item) {
             item.favicon = tw.author.avatar_url;
           }
           item.category = inferCategory(item.url, item.title, item.notes);
+        if (!item.thumbnail) item.thumbnail = githubPreviewUrl(gh);
           item.updatedAt = new Date().toISOString();
           return true;
         }
@@ -513,6 +524,7 @@ async function enrichMetadata(item) {
         if (d.title) item.title = d.title;
         if (d.author_name && !item.notes) item.notes = `Video by ${d.author_name}`;
         item.category = inferCategory(item.url, item.title, item.notes);
+        if (!item.thumbnail) item.thumbnail = githubPreviewUrl(gh);
         item.updatedAt = new Date().toISOString();
         return true;
       }
@@ -1673,6 +1685,9 @@ function bindEvents() {
   el.btnDeleteCard.addEventListener("click", deleteSelected);
 
   // Sync modal
+  el.statusBadge.style.cursor = "pointer";
+  el.statusBadge.title = "Click to configure Git auto-push & backups";
+  el.statusBadge.addEventListener("click", () => { el.syncModal.hidden = false; });
   el.btnSyncModal.addEventListener("click", () => { el.syncModal.hidden = false; });
   el.btnCloseModal.addEventListener("click", () => { el.syncModal.hidden = true; });
   el.syncModal.addEventListener("click", (e) => {
