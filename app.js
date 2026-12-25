@@ -874,7 +874,7 @@ function renderCanvas(animate = false) {
       const xFallback = parseXStatus(item.url);
       if (xFallback) {
         const themeParam = state.theme === "light" ? "light" : "dark";
-        mediaHtml = `<iframe class="card-embed-frame" src="https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(xFallback.id)}&theme=${themeParam}&dnt=true" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
+        mediaHtml = `<iframe class="card-embed-frame" scrolling="no" src="https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(xFallback.id)}&theme=${themeParam}&dnt=true" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
       }
     }
     const starsHtml = item.stars !== null ? `<span class="badge stars">&#9733; ${item.stars.toLocaleString()}</span>` : "";
