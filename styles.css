@@ -531,12 +531,14 @@ html, body {
   position: relative;
   display: block;
   width: 100%;
-  height: 152px;
+  aspect-ratio: 16 / 9;
   padding: 0;
-  border: 1px solid var(--border);
+  margin: 0;
+  border: none;
   border-radius: 6px;
   overflow: hidden;
   background: #000;
+  appearance: none;
   cursor: pointer;
 }
 .yt-facade img {
@@ -569,8 +571,8 @@ html, body {
 }
 .card-yt-embed {
   width: 100%;
-  height: 152px;
-  border: 1px solid var(--border);
+  aspect-ratio: 16 / 9;
+  border: none;
   border-radius: 6px;
   background: #000;
   display: block;
@@ -583,6 +585,9 @@ html, body {
 }
 .link-card.x-card {
   width: 396px;
+}
+.link-card.yt-card {
+  width: 340px;
 }
 .card-favicon {
   width: 18px;

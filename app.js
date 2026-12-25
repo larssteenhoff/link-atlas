@@ -350,6 +350,7 @@ function normalizeItem(raw) {
       ? raw.media.filter(m => m && m.url && (m.type === "photo" || m.type === "video"))
           .map(m => ({ type: m.type, url: String(m.url), poster: m.poster ? String(m.poster) : "" }))
       : [],
+    xFetched: !!raw.xFetched,
     favicon: raw.favicon || faviconFor(source),
     color: raw.color || defaultColorFor(commercial),
     x: typeof raw.x === "number" ? raw.x : 60,
@@ -474,6 +475,7 @@ async function enrichMetadata(item) {
   if (xPost) {
     item.type = "Post";
     item.source = "x.com";
+    item._fetchingMeta = true;
     try {
       const resp = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(xPost.user)}/status/${encodeURIComponent(xPost.id)}`);
       if (resp.ok) {
@@ -485,31 +487,54 @@ async function enrichMetadata(item) {
           item.title = `${authorName} (@${handle})`;
           if (tw.text) item.notes = tw.text;
           const collected = [];
-          const videos = Array.isArray(tw.media?.videos) ? tw.media.videos : [];
-          const photos = Array.isArray(tw.media?.photos) ? tw.media.photos : [];
-          for (const v of videos) {
-            if (v && v.url) {
-              collected.push({ type: "video", url: v.url, poster: v.thumbnail_url || "" });
+          const seenMedia = new Set();
+          const collectFrom = (mediaObj) => {
+            if (!mediaObj) return;
+            const videos = Array.isArray(mediaObj.videos) ? mediaObj.videos : [];
+            const photos = Array.isArray(mediaObj.photos) ? mediaObj.photos : [];
+            for (const v of videos) {
+              if (v && v.url && !seenMedia.has(v.url)) {
+                seenMedia.add(v.url);
+                collected.push({ type: "video", url: v.url, poster: v.thumbnail_url || "" });
+              }
             }
-          }
-          for (const p of photos) {
-            if (p && p.url) {
-              collected.push({ type: "photo", url: p.url, poster: "" });
+            for (const p of photos) {
+              if (p && p.url && !seenMedia.has(p.url)) {
+                seenMedia.add(p.url);
+                collected.push({ type: "photo", url: p.url, poster: "" });
+              }
             }
-          }
+            if (!collected.length && Array.isArray(mediaObj.all)) {
+              for (const m of mediaObj.all) {
+                if (!m || !m.url || seenMedia.has(m.url)) continue;
+                if (m.type === "video" || m.type === "gif") {
+                  seenMedia.add(m.url);
+                  collected.push({ type: "video", url: m.url, poster: m.thumbnail_url || "" });
+                } else if (m.type === "photo") {
+                  seenMedia.add(m.url);
+                  collected.push({ type: "photo", url: m.url, poster: "" });
+                }
+              }
+            }
+          };
+          collectFrom(tw.media);
+          if (!collected.length && tw.quote) collectFrom(tw.quote.media);
           if (collected.length) {
             item.media = collected;
             item.thumbnail = collected[0].poster || collected[0].url;
-          } else if (tw.author?.avatar_url && !item.favicon) {
+          }
+          if (tw.author?.avatar_url) {
             item.favicon = tw.author.avatar_url;
           }
+          item.xFetched = true;
           item.category = inferCategory(item.url, item.title, item.notes);
-        if (!item.thumbnail) item.thumbnail = githubPreviewUrl(gh);
           item.updatedAt = new Date().toISOString();
+          item._fetchingMeta = false;
           return true;
         }
       }
-    } catch { /* ignore network failure; card still gets X embed fallback link */ }
+    } catch { /* ignore network failure */ }
+    item._fetchingMeta = false;
     item.updatedAt = new Date().toISOString();
     return true;
   }
@@ -525,7 +550,6 @@ async function enrichMetadata(item) {
         if (d.title) item.title = d.title;
         if (d.author_name && !item.notes) item.notes = `Video by ${d.author_name}`;
         item.category = inferCategory(item.url, item.title, item.notes);
-        if (!item.thumbnail) item.thumbnail = githubPreviewUrl(gh);
         item.updatedAt = new Date().toISOString();
         return true;
       }
@@ -620,6 +644,7 @@ async function addLinksAt(links, worldX, worldY) {
       x: snapCoord(worldX - CARD_WIDTH / 2 + idx * 36),
       y: snapCoord(worldY - 40 + idx * 28)
     });
+    if (parseXStatus(entry.url)) item._fetchingMeta = true;
     state.items.push(item);
     created.push(item);
   });
@@ -872,17 +897,19 @@ function renderCanvas(animate = false) {
       mediaHtml = `<img class="card-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />`;
     } else {
       const xFallback = parseXStatus(item.url);
-      if (xFallback) {
+      if (xFallback && !item._fetchingMeta && !item.xFetched) {
         const themeParam = state.theme === "light" ? "light" : "dark";
-        mediaHtml = `<iframe class="card-embed-frame" scrolling="no" src="https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(xFallback.id)}&theme=${themeParam}&dnt=true" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
+        mediaHtml = `<iframe class="card-embed-frame" scrolling="no" allowtransparency="true" src="https://platform.twitter.com/embed/Tweet.html?id=${encodeURIComponent(xFallback.id)}&theme=${themeParam}&dnt=true" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
       }
     }
+    const isXCard = !!parseXStatus(item.url);
+    const isYtCard = !!ytId;
     const starsHtml = item.stars !== null ? `<span class="badge stars">&#9733; ${item.stars.toLocaleString()}</span>` : "";
     const tagsHtml = item.tags.length
       ? `<div class="card-tags">${item.tags.slice(0, 5).map(t => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join("")}</div>`
       : "";
     return `
-      <article class="link-card${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}${animate ? " animating" : ""}"
+      <article class="link-card${isXCard ? " x-card" : ""}${isYtCard ? " yt-card" : ""}${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}${animate ? " animating" : ""}"
         data-id="${escapeHtml(item.id)}"
         style="left:${item.x}px;top:${item.y}px;--card-accent:${escapeHtml(item.color)};">
         <div class="card-drag-handle" title="Drag to move card"></div>
@@ -1276,6 +1303,20 @@ async function initData() {
   setViewMode(state.viewMode);
   renderAll(false);
   if (!localStorage.getItem(STORAGE_KEY_VIEW)) fitView();
+
+  // Upgrade previously saved X links off the fallback iframe in the background.
+  const staleX = state.items.filter(it => parseXStatus(it.url) && !it.xFetched && (!it.media || !it.media.length));
+  if (staleX.length) {
+    let upgraded = false;
+    await Promise.all(staleX.map(async (it) => {
+      if (await enrichMetadata(it)) upgraded = true;
+    }));
+    if (upgraded) {
+      saveLocal();
+      renderAll(false);
+      openInspectorForSelection();
+    }
+  }
 }
 
 // --- Wire interactions ---
@@ -1371,13 +1412,14 @@ function bindEvents() {
       const factor = Math.exp(-e.deltaY * 0.008);
       zoomAt(factor, e.clientX, e.clientY);
     } else if (Math.abs(e.deltaX) > 0 || Math.abs(e.deltaY) > 0) {
-      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
       if (e.shiftKey) {
         state.panX -= e.deltaY;
         state.panY -= e.deltaX;
         applyTransform();
         saveLocal();
       } else {
+        const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
+        const factor = Math.exp(-clampedDelta * 0.0025);
         zoomAt(factor, e.clientX, e.clientY);
       }
     }
@@ -1512,7 +1554,8 @@ function bindEvents() {
       if (id) {
         const iframe = document.createElement("iframe");
         iframe.className = "card-yt-embed";
-        iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0`;
+        // Use youtube.com (not youtube-nocookie) so signed-in YouTube Premium subscribers stay ad-free.
+        iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0`;
         iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
         iframe.allowFullscreen = true;
         ytBtn.replaceWith(iframe);
