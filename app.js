@@ -854,7 +854,11 @@ function renderCanvas(animate = false) {
     const bCls = badgeClassFor(item);
     const commText = item.commercial === "yes" ? "Commercial OK" : (item.commercial === "copyleft" ? "Copyleft" : (item.commercial === "no" ? "Restricted" : "Check"));
     let mediaHtml = "";
-    if (Array.isArray(item.media) && item.media.length) {
+    const ytId = parseYouTubeId(item.url);
+    if (ytId) {
+      const thumb = item.thumbnail || `https://i.ytimg.com/vi/${encodeURIComponent(ytId)}/hqdefault.jpg`;
+      mediaHtml = `<button type="button" class="yt-facade" data-action="play-yt" data-yt-id="${escapeHtml(ytId)}" title="Play YouTube video inline" aria-label="Play YouTube video"><img src="${escapeHtml(thumb)}" alt="" loading="lazy" /><span class="yt-play-btn" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg></span></button>`;
+    } else if (Array.isArray(item.media) && item.media.length) {
       const itemsHtml = item.media.slice(0, 4).map(m => {
         if (m.type === "video") {
           return `<video class="card-media-video" src="${escapeHtml(safeHref(m.url))}"${m.poster ? ` poster="${escapeHtml(safeHref(m.poster))}"` : ""} controls playsinline preload="metadata"></video>`;
@@ -1424,7 +1428,7 @@ function bindEvents() {
 
   el.viewport.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".zoom-controls, .minimap, .card-actions")) return;
-    if (e.button === 0 && e.target.closest("video, iframe")) return;
+    if (e.button === 0 && e.target.closest("video, iframe, .yt-facade")) return;
     const cardNode = e.target.closest(".link-card");
     if (cardNode && e.button === 0 && !state.spaceDown) {
       const id = cardNode.dataset.id;
@@ -1493,8 +1497,22 @@ function bindEvents() {
   el.viewport.addEventListener("pointerup", endInteraction);
   el.viewport.addEventListener("pointercancel", endInteraction);
 
-  // Card delete button
+  // Card delete & inline YouTube play buttons
   el.cardsLayer.addEventListener("click", (e) => {
+    const ytBtn = e.target.closest("[data-action='play-yt']");
+    if (ytBtn) {
+      e.stopPropagation();
+      const id = ytBtn.dataset.ytId;
+      if (id) {
+        const iframe = document.createElement("iframe");
+        iframe.className = "card-yt-embed";
+        iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0`;
+        iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+        iframe.allowFullscreen = true;
+        ytBtn.replaceWith(iframe);
+      }
+      return;
+    }
     const delBtn = e.target.closest("[data-action='delete']");
     if (!delBtn) return;
     e.stopPropagation();
