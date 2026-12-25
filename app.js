@@ -877,15 +877,31 @@ function groupKeyFor(item, mode) {
   }
 }
 
+function estimateCardSize(item) {
+  if (parseXStatus(item.url)) return { w: 396, h: item.media?.length ? 430 : (item.xFetched ? 280 : 510) };
+  if (parseYouTubeId(item.url)) return { w: 340, h: 360 };
+  if (Array.isArray(item.media) && item.media.length) {
+    const hasVideo = item.media.some(m => m.type === "video");
+    const hasAudio = item.media.some(m => m.type === "audio");
+    if (hasVideo) return { w: CARD_WIDTH, h: 420 };
+    if (hasAudio && item.media.length === 1) return { w: CARD_WIDTH, h: 260 };
+    return { w: CARD_WIDTH, h: 360 };
+  }
+  if (item.thumbnail) return { w: CARD_WIDTH, h: 320 };
+  return { w: CARD_WIDTH, h: Math.max(CARD_EST_HEIGHT, 240) };
+}
+
 function measureCardSize(item) {
+  const est = estimateCardSize(item);
   const node = el.cardsLayer?.querySelector(`.link-card[data-id="${CSS.escape(item.id)}"]`);
   if (node && node.offsetWidth > 0 && node.offsetHeight > 0) {
-    return { w: node.offsetWidth, h: node.offsetHeight };
+    const rect = node.getBoundingClientRect();
+    const z = Math.max(state.zoom, 0.01);
+    const rw = rect.width > 0 ? Math.ceil(rect.width / z) : node.offsetWidth;
+    const rh = rect.height > 0 ? Math.ceil(rect.height / z) : node.offsetHeight;
+    return { w: Math.max(est.w, node.offsetWidth, rw), h: Math.max(est.h, node.offsetHeight, rh) };
   }
-  if (parseXStatus(item.url)) return { w: 396, h: item.media?.length ? 410 : (item.xFetched ? 260 : 480) };
-  if (parseYouTubeId(item.url)) return { w: 340, h: 350 };
-  if (item.media?.length || item.thumbnail) return { w: CARD_WIDTH, h: 310 };
-  return { w: CARD_WIDTH, h: CARD_EST_HEIGHT };
+  return est;
 }
 
 function applyAutoLayout(mode) {

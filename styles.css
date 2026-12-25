@@ -194,8 +194,18 @@ html, body {
   border-radius: 7px;
   padding: 6px 9px;
   font-size: 12.5px;
+  line-height: 1.25;
   outline: none;
   font-family: inherit;
+}
+
+.quick-add input,
+.search-input,
+.select-input,
+.field input:not([type="range"]):not([type="checkbox"]):not([type="color"]),
+.field select {
+  height: 31px;
+  box-sizing: border-box;
 }
 
 .quick-add input:focus,
@@ -224,7 +234,8 @@ html, body {
 }
 
 .select-input.compact {
-  padding: 4px 8px;
+  height: 26px;
+  padding: 3px 8px;
   font-size: 12px;
 }
 
