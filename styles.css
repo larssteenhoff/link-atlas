@@ -472,6 +472,7 @@ html, body {
   z-index: 10;
 }
 .canvas-viewport.zoom-compact .link-card video,
+.canvas-viewport.zoom-compact .link-card audio,
 .canvas-viewport.zoom-compact .link-card iframe,
 .canvas-viewport.zoom-compact .link-card .yt-facade,
 .canvas-viewport.zoom-compact .link-card .card-actions {
@@ -525,6 +526,12 @@ html, body {
   max-height: 380px;
   display: block;
   background: #000;
+}
+.card-media-audio {
+  width: 100%;
+  height: 36px;
+  display: block;
+  border-radius: 6px;
 }
 .card-embed-frame {
   width: 100%;

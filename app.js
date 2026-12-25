@@ -156,10 +156,23 @@ function escapeHtml(s) {
 
 function safeHref(url) {
   try {
+    if (String(url || "").startsWith("./data/media/")) return String(url);
     const u = new URL(url);
     return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "#";
   } catch {
     return "#";
+  }
+}
+
+function safeMediaUrl(url) {
+  const s = String(url || "");
+  if (!s) return "";
+  if (s.startsWith("./data/media/") || s.startsWith("blob:") || s.startsWith("data:image/")) return s;
+  try {
+    const u = new URL(s);
+    return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "";
+  } catch {
+    return "";
   }
 }
 
@@ -347,7 +360,7 @@ function normalizeItem(raw) {
     language: raw.language || "",
     thumbnail: raw.thumbnail || defaultGithubThumb(url),
     media: Array.isArray(raw.media)
-      ? raw.media.filter(m => m && m.url && (m.type === "photo" || m.type === "video"))
+      ? raw.media.filter(m => m && m.url && (m.type === "photo" || m.type === "video" || m.type === "audio"))
           .map(m => ({ type: m.type, url: String(m.url), poster: m.poster ? String(m.poster) : "" }))
       : [],
     xFetched: !!raw.xFetched,
@@ -939,10 +952,16 @@ function renderCanvas(animate = false) {
       mediaHtml = `<button type="button" class="yt-facade" data-action="play-yt" data-yt-id="${escapeHtml(ytId)}" title="Play YouTube video inline" aria-label="Play YouTube video"><img src="${escapeHtml(thumb)}" alt="" loading="lazy" /><span class="yt-play-btn" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg></span></button>`;
     } else if (Array.isArray(item.media) && item.media.length) {
       const itemsHtml = item.media.slice(0, 4).map(m => {
+        const src = escapeHtml(safeMediaUrl(m.url));
+        if (!src) return "";
         if (m.type === "video") {
-          return `<video class="card-media-video" src="${escapeHtml(safeHref(m.url))}"${m.poster ? ` poster="${escapeHtml(safeHref(m.poster))}"` : ""} controls playsinline preload="metadata"></video>`;
+          const poster = safeMediaUrl(m.poster);
+          return `<video class="card-media-video" src="${src}"${poster ? ` poster="${escapeHtml(poster)}"` : ""} controls playsinline preload="metadata"></video>`;
         }
-        return `<img class="card-media-img" src="${escapeHtml(safeHref(m.url))}" alt="" loading="lazy" />`;
+        if (m.type === "audio") {
+          return `<audio class="card-media-audio" src="${src}" controls preload="metadata"></audio>`;
+        }
+        return `<img class="card-media-img" src="${src}" alt="" loading="lazy" />`;
       }).join("");
       const multiCls = item.media.length > 1 && item.media.every(m => m.type === "photo") ? " multi" : "";
       mediaHtml = `<div class="card-media${multiCls}">${itemsHtml}</div>`;
@@ -1535,7 +1554,7 @@ function bindEvents() {
 
   el.viewport.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".zoom-controls, .minimap, .card-actions")) return;
-    if (e.button === 0 && state.zoom >= 0.5 && e.target.closest("video, iframe, .yt-facade")) return;
+    if (e.button === 0 && state.zoom >= 0.5 && e.target.closest("video, audio, iframe, .yt-facade")) return;
     const cardNode = e.target.closest(".link-card");
     if (cardNode && e.button === 0 && !state.spaceDown) {
       const id = cardNode.dataset.id;
@@ -1664,17 +1683,150 @@ function bindEvents() {
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) el.dropOverlay.hidden = true;
   };
+  const classifyLocalFile = (file) => {
+    const t = String(file.type || "").toLowerCase();
+    const name = String(file.name || "").toLowerCase();
+    if (t.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif|bmp)$/.test(name)) return "photo";
+    if (t.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/.test(name)) return "audio";
+    if (t.startsWith("video/") || /\.(mp4|webm|mov|m4v|ogv)$/.test(name)) return "video";
+    return null;
+  };
+
+  const compressImageDataUrl = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1024;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL("image/webp", 0.82));
+      };
+      img.onerror = reject;
+      img.src = String(reader.result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
+  const arrayBufferToBase64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  };
+
+  const uploadMediaToGit = async (file) => {
+    const { repo, branch, token } = state.sync;
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(-80);
+    const repoPath = `data/media/${Date.now()}-${safeName}`;
+    const b64 = arrayBufferToBase64(await file.arrayBuffer());
+    const resp = await fetch(`https://api.github.com/repos/${repo}/contents/${repoPath}`, {
+      method: "PUT",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        message: `Add media ${safeName}`,
+        content: b64,
+        branch
+      })
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return `./${repoPath}`;
+  };
+
+  const addLocalFilesAt = async (files, worldX, worldY) => {
+    const accepted = [...files].map(f => ({ file: f, kind: classifyLocalFile(f) })).filter(x => x.kind);
+    if (!accepted.length) return false;
+    pushUndo();
+    const maxGitBytes = 25 * 1024 * 1024;
+    let usedSessionBlob = false;
+    let uploadedCount = 0;
+    for (let i = 0; i < accepted.length; ++i) {
+      const { file, kind } = accepted[i];
+      let url = "";
+      let source = "local";
+      if (state.sync.token && file.size <= maxGitBytes) {
+        try {
+          showToast(`Uploading ${file.name} to Git...`);
+          url = await uploadMediaToGit(file);
+          source = "data/media";
+          uploadedCount++;
+        } catch (err) {
+          showToast(`Git upload failed (${err.message}); keeping locally`);
+        }
+      }
+      if (!url) {
+        if (kind === "photo") {
+          try { url = await compressImageDataUrl(file); } catch { url = URL.createObjectURL(file); usedSessionBlob = true; }
+        } else {
+          url = URL.createObjectURL(file);
+          usedSessionBlob = true;
+        }
+      }
+      const typeLabel = kind === "photo" ? "Image" : (kind === "audio" ? "Audio" : "Video");
+      const category = kind === "photo" ? "Images" : (kind === "audio" ? "Music & Audio" : "Videos & Movies");
+      const item = normalizeItem({
+        url: url.startsWith("./") ? url : `https://local.file/${encodeURIComponent(file.name)}`,
+        title: file.name,
+        source,
+        category,
+        type: typeLabel,
+        license: "Local File",
+        commercial: "unknown",
+        notes: `${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || typeLabel}`,
+        thumbnail: kind === "photo" ? url : "",
+        media: [{ type: kind, url, poster: "" }],
+        x: snapCoord(worldX - CARD_WIDTH / 2 + i * 36),
+        y: snapCoord(worldY - 40 + i * 28)
+      });
+      state.items.push(item);
+      state.selectedIds = new Set([item.id]);
+    }
+    markDirtyAndSave();
+    renderAll(false);
+    openInspectorForSelection();
+    if (uploadedCount) {
+      showToast(`Uploaded ${uploadedCount} file${uploadedCount > 1 ? "s" : ""} to data/media/ in Git`);
+    } else if (usedSessionBlob) {
+      showToast("Added for this session — set a GitHub token in Git / Data to upload to repo (<=25 MB)");
+    } else {
+      showToast("Image saved locally in browser");
+    }
+    return true;
+  };
+
   const onDrop = (e) => {
     e.preventDefault();
     dragDepth = 0;
     el.dropOverlay.hidden = true;
+    const pos = clientToWorld(e.clientX, e.clientY);
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      if (state.viewMode !== "canvas") setViewMode("canvas");
+      addLocalFilesAt(e.dataTransfer.files, pos.x, pos.y).then(handled => {
+        if (!handled) {
+          const links = extractLinksFromDataTransfer(e.dataTransfer);
+          if (links.length) addLinksAt(links, pos.x, pos.y);
+          else showToast("Unsupported file — drop images, audio, movies, or web links");
+        }
+      });
+      return;
+    }
     const links = extractLinksFromDataTransfer(e.dataTransfer);
     if (!links.length) {
       showToast("No valid web link found in dropped item");
       return;
     }
     if (state.viewMode !== "canvas") setViewMode("canvas");
-    const pos = clientToWorld(e.clientX, e.clientY);
     addLinksAt(links, pos.x, pos.y);
   };
   el.viewport.addEventListener("dragenter", onDragEnter);
