@@ -351,6 +351,7 @@ function normalizeItem(raw) {
           .map(m => ({ type: m.type, url: String(m.url), poster: m.poster ? String(m.poster) : "" }))
       : [],
     xFetched: !!raw.xFetched,
+    readmeChecked: !!raw.readmeChecked,
     favicon: raw.favicon || faviconFor(source),
     color: raw.color || defaultColorFor(commercial),
     x: typeof raw.x === "number" ? raw.x : 60,
@@ -439,6 +440,50 @@ function parseYouTubeId(url) {
   }
 }
 
+function extractReadmeHeroImage(markdown, owner, repo, branch) {
+  if (!markdown) return "";
+  const candidates = [];
+  // Markdown images: ![alt](url)
+  for (const m of markdown.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+    candidates.push(m[1]);
+  }
+  // HTML <img src="...">
+  for (const m of markdown.matchAll(/<img[^>]+src=["']([^"']+)["'][^>]*>/gi)) {
+    candidates.push(m[1]);
+  }
+  const badgePattern = /shields\.io|badgen\.net|badge|workflow|actions\/workflows|travis-ci|circleci|codecov|coveralls|star-history|sponsor|opencollective|buymeacoffee|ko-fi|patreon|discord\.com\/api|github\.com\/[^/]+\/[^/]+\/actions|license/i;
+  for (const raw of candidates) {
+    let url = String(raw || "").trim();
+    if (!url || url.startsWith("data:") || badgePattern.test(url)) continue;
+    if (/\.svg(?:[?#]|$)/i.test(url)) continue;
+    if (!/^https?:\/\//i.test(url)) {
+      const cleaned = url.replace(/^\.?\//, "");
+      url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch || "HEAD")}/${cleaned}`;
+    } else if (/^https?:\/\/github\.com\/[^/]+\/[^/]+\/blob\//i.test(url)) {
+      url = url.replace(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\//i, "https://raw.githubusercontent.com/$1/$2/");
+    }
+    return url;
+  }
+  return "";
+}
+
+async function fetchGithubReadmeImage(owner, repo, branch) {
+  const branches = [...new Set([branch, "main", "master"].filter(Boolean))];
+  const names = ["README.md", "readme.md", "Readme.md", "README.MD"];
+  for (const br of branches) {
+    for (const file of names) {
+      try {
+        const resp = await fetch(`https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(br)}/${file}`);
+        if (resp.ok) {
+          const text = await resp.text();
+          return extractReadmeHeroImage(text, owner, repo, br);
+        }
+      } catch { /* try next */ }
+    }
+  }
+  return "";
+}
+
 async function enrichMetadata(item) {
   const gh = parseGitHubRepo(item.url);
   if (gh) {
@@ -459,7 +504,14 @@ async function enrichMetadata(item) {
           item.tags = [...merged];
         }
         item.category = inferCategory(item.url, item.title, item.notes);
-        if (!item.thumbnail) item.thumbnail = githubPreviewUrl(gh);
+        // Prefer the first real (non-badge) image from the repo README over the generic GitHub OG card.
+        const readmeImg = await fetchGithubReadmeImage(gh.owner, gh.repo, d.default_branch || "HEAD");
+        if (readmeImg) {
+          item.thumbnail = readmeImg;
+        } else if (!item.thumbnail) {
+          item.thumbnail = githubPreviewUrl(gh);
+        }
+        item.readmeChecked = true;
         if (/shader|glsl|hlsl|wgsl/i.test(`${item.title} ${item.notes} ${item.language}`)) {
           item.type = "Shader";
         } else {
@@ -1304,12 +1356,22 @@ async function initData() {
   renderAll(false);
   if (!localStorage.getItem(STORAGE_KEY_VIEW)) fitView();
 
-  // Upgrade previously saved X links off the fallback iframe in the background.
-  const staleX = state.items.filter(it => parseXStatus(it.url) && !it.xFetched && (!it.media || !it.media.length));
-  if (staleX.length) {
+  // Upgrade previously saved X links off the fallback iframe, and check GitHub repos for README hero images.
+  const stale = state.items.filter(it =>
+    (parseXStatus(it.url) && !it.xFetched && (!it.media || !it.media.length)) ||
+    (parseGitHubRepo(it.url) && !it.readmeChecked && (!it.thumbnail || it.thumbnail.includes("opengraph.githubassets.com")))
+  );
+  if (stale.length) {
     let upgraded = false;
-    await Promise.all(staleX.map(async (it) => {
-      if (await enrichMetadata(it)) upgraded = true;
+    await Promise.all(stale.map(async (it) => {
+      if (parseGitHubRepo(it.url)) {
+        const gh = parseGitHubRepo(it.url);
+        const img = await fetchGithubReadmeImage(gh.owner, gh.repo, "HEAD");
+        if (img) { it.thumbnail = img; upgraded = true; }
+        it.readmeChecked = true;
+      } else if (await enrichMetadata(it)) {
+        upgraded = true;
+      }
     }));
     if (upgraded) {
       saveLocal();
