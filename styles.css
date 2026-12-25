@@ -471,6 +471,15 @@ html, body {
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35), var(--shadow);
   z-index: 10;
 }
+.canvas-viewport.zoom-compact .link-card video,
+.canvas-viewport.zoom-compact .link-card iframe,
+.canvas-viewport.zoom-compact .link-card .yt-facade,
+.canvas-viewport.zoom-compact .link-card .card-actions {
+  pointer-events: none;
+}
+.canvas-viewport.zoom-compact .link-card {
+  cursor: grab;
+}
 .link-card.dragging {
   cursor: grabbing;
   opacity: 0.94;

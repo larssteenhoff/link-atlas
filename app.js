@@ -13,7 +13,7 @@ const DEFAULT_PATH = "data/links.json";
 const CARD_WIDTH = 304;
 const CARD_EST_HEIGHT = 205;
 const GRID_SNAP = 24;
-const MIN_ZOOM = 0.45;
+const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 2.5;
 
 const PERMISSIVE_LICENSES = new Set([
@@ -901,6 +901,7 @@ function applyTransform() {
   while (gridPx < 12) gridPx *= 2;
   el.gridBg.style.backgroundSize = `${gridPx}px ${gridPx}px`;
   el.gridBg.style.backgroundPosition = `${px}px ${py}px`;
+  el.viewport.classList.toggle("zoom-compact", state.zoom < 0.5);
   el.btnZoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
   drawMinimap();
 }
@@ -1534,7 +1535,7 @@ function bindEvents() {
 
   el.viewport.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".zoom-controls, .minimap, .card-actions")) return;
-    if (e.button === 0 && e.target.closest("video, iframe, .yt-facade")) return;
+    if (e.button === 0 && state.zoom >= 0.5 && e.target.closest("video, iframe, .yt-facade")) return;
     const cardNode = e.target.closest(".link-card");
     if (cardNode && e.button === 0 && !state.spaceDown) {
       const id = cardNode.dataset.id;
