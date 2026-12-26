@@ -35,6 +35,7 @@ const state = {
   panX: 40,
   panY: 30,
   snap: true,
+  showMinimap: true,
   theme: "dark",
   listSize: 56,
   appearance: {
@@ -135,7 +136,9 @@ const el = {
   btnZoomReset: document.getElementById("btn-zoom-reset"),
   btnZoomIn: document.getElementById("btn-zoom-in"),
   btnZoomFit: document.getElementById("btn-zoom-fit"),
+  btnToggleMinimap: document.getElementById("btn-toggle-minimap"),
   minimap: document.getElementById("minimap"),
+  btnHideMinimap: document.getElementById("btn-hide-minimap"),
   minimapCanvas: document.getElementById("minimap-canvas"),
   listView: document.getElementById("list-view"),
   listTbody: document.getElementById("list-tbody"),
@@ -346,6 +349,7 @@ function saveLocal() {
       panX: state.panX,
       panY: state.panY,
       snap: state.snap,
+      showMinimap: state.showMinimap,
       theme: state.theme,
       listSize: state.listSize,
       appearance: state.appearance,
@@ -1554,7 +1558,14 @@ function renderAll(animate = false) {
   renderList();
 }
 
+function applyMinimapVisibility() {
+  if (el.minimap) el.minimap.hidden = !state.showMinimap;
+  if (el.btnToggleMinimap) el.btnToggleMinimap.setAttribute("aria-pressed", String(state.showMinimap));
+  if (state.showMinimap) drawMinimap();
+}
+
 function drawMinimap() {
+  if (!state.showMinimap || !el.minimap || el.minimap.hidden) return;
   const canvas = el.minimapCanvas;
   const ctx = canvas.getContext("2d");
   const W = canvas.width;
@@ -1817,6 +1828,7 @@ async function initData() {
       state.panY = typeof v.panY === "number" ? v.panY : 30;
       if (localStorage.getItem(STORAGE_KEY_VIEW)) {
         state.snap = v.snap !== undefined ? !!v.snap : true;
+        state.showMinimap = v.showMinimap !== undefined ? !!v.showMinimap : true;
         state.theme = v.theme === "light" ? "light" : "dark";
         state.listSize = typeof v.listSize === "number" ? Math.max(44, Math.min(320, v.listSize)) : 56;
         if (v.appearance && typeof v.appearance === "object") {
@@ -1830,10 +1842,12 @@ async function initData() {
         state.callUrl = typeof v.callUrl === "string" ? v.callUrl : "";
       } else {
         state.snap = true;
+        state.showMinimap = true;
         state.theme = "dark";
       }
     }
     el.btnSnap.setAttribute("aria-pressed", String(state.snap));
+    applyMinimapVisibility();
     applyTheme(state.theme);
     if (el.collabCallUrl) el.collabCallUrl.value = state.callUrl;
     if (el.btnOpenCall) el.btnOpenCall.href = state.callUrl ? safeHref(state.callUrl) : "#";
@@ -2415,8 +2429,27 @@ function bindEvents() {
     deleteSelected();
   });
 
-  // Minimap click-to-pan
+  // Minimap toggle & click-to-pan
+  if (el.btnToggleMinimap) {
+    el.btnToggleMinimap.addEventListener("click", () => {
+      state.showMinimap = !state.showMinimap;
+      applyMinimapVisibility();
+      saveLocal();
+      showToast(state.showMinimap ? "Minimap shown" : "Minimap hidden");
+    });
+  }
+  if (el.btnHideMinimap) {
+    el.btnHideMinimap.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.btnHideMinimap.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.showMinimap = false;
+      applyMinimapVisibility();
+      saveLocal();
+      showToast("Minimap hidden");
+    });
+  }
   el.minimap.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".minimap-close")) return;
     const b = el.minimap._bounds;
     if (!b) return;
     const rect = el.minimapCanvas.getBoundingClientRect();
@@ -2664,6 +2697,8 @@ function bindEvents() {
       fitView();
     } else if (!typing && e.key.toLowerCase() === "g") {
       el.btnSnap.click();
+    } else if (!typing && e.key.toLowerCase() === "m") {
+      el.btnToggleMinimap?.click();
     }
   });
   window.addEventListener("keyup", (e) => {

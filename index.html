@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Link Atlas — Spatial Reference &amp; License Canvas</title>
-  <link rel="stylesheet" href="./styles.css?v=16" />
+  <link rel="stylesheet" href="./styles.css?v=17" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -129,6 +129,7 @@
           <button id="btn-zoom-reset" class="btn zoom-readout" title="Reset zoom to 100%">100%</button>
           <button id="btn-zoom-in" class="btn btn-icon" title="Zoom in (+)">+</button>
           <button id="btn-zoom-fit" class="btn" title="Fit all cards (F)">Fit</button>
+          <button id="btn-toggle-minimap" class="btn" title="Toggle minimap (M)" aria-pressed="true">Map</button>
         </div>
 
         <!-- Selection Group / Layer Bar -->
@@ -147,6 +148,7 @@
 
         <!-- Minimap -->
         <div id="minimap" class="minimap" title="Click or drag to pan viewport">
+          <button type="button" id="btn-hide-minimap" class="minimap-close" title="Hide minimap (M)" aria-label="Hide minimap">&times;</button>
           <canvas id="minimap-canvas" width="188" height="124"></canvas>
         </div>
       </section>
@@ -447,6 +449,6 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
-  <script type="module" src="./app.js?v=16"></script>
+  <script type="module" src="./app.js?v=17"></script>
 </body>
 </html>
