@@ -283,6 +283,10 @@ function snapCoord(v) {
   return state.snap ? Math.round(v / GRID_SNAP) * GRID_SNAP : Math.round(v);
 }
 
+function ceilToGrid(v) {
+  return Math.ceil(v / GRID_SNAP) * GRID_SNAP;
+}
+
 function clientToWorld(clientX, clientY) {
   const rect = el.viewport.getBoundingClientRect();
   return {
@@ -877,24 +881,24 @@ function extractLinksFromDataTransfer(dt) {
 }
 
 function findFreeCardPos(startX, startY, w, h) {
-  const pad = 24;
+  const pad = GRID_SNAP;
   const collides = (cx, cy) => state.items.some(it => {
     const sz = measureCardSize(it);
     return cx < it.x + sz.w + pad && cx + w + pad > it.x &&
            cy < it.y + sz.h + pad && cy + h + pad > it.y;
   });
-  const baseX = snapCoord(startX);
-  const baseY = snapCoord(startY);
+  const baseX = Math.max(GRID_SNAP, snapCoord(startX));
+  const baseY = Math.max(GRID_SNAP, snapCoord(startY));
   if (!collides(baseX, baseY)) return { x: baseX, y: baseY };
-  const stepX = w + pad;
-  const stepY = Math.max(240, h + pad);
+  const stepX = state.snap ? ceilToGrid(w + pad) : (w + pad);
+  const stepY = Math.max(GRID_SNAP * 10, state.snap ? ceilToGrid(h + pad) : (h + pad));
   for (let ring = 1; ring <= 8; ring++) {
     for (let dy = -ring; dy <= ring; dy++) {
       for (let dx = -ring; dx <= ring; dx++) {
         if (Math.abs(dx) !== ring && Math.abs(dy) !== ring) continue;
         const tx = snapCoord(baseX + dx * stepX);
         const ty = snapCoord(baseY + dy * stepY);
-        if (tx >= 24 && ty >= 24 && !collides(tx, ty)) return { x: tx, y: ty };
+        if (tx >= GRID_SNAP && ty >= GRID_SNAP && !collides(tx, ty)) return { x: tx, y: ty };
       }
     }
   }
@@ -915,7 +919,7 @@ async function addLinksAt(links, worldX, worldY) {
     const source = extractSource(entry.url);
     const gh = parseGitHubRepo(entry.url);
     const est = estimateCardSize({ url: entry.url, media: [], xFetched: false });
-    const pos = findFreeCardPos(worldX - est.w / 2 + idx * 36, worldY - 40 + idx * 28, est.w, est.h);
+    const pos = findFreeCardPos(worldX - est.w / 2 + idx * GRID_SNAP, worldY - GRID_SNAP * 2 + idx * GRID_SNAP, est.w, est.h);
     const item = normalizeItem({
       url: entry.url,
       title: entry.title || (gh ? `${gh.owner}/${gh.repo}` : source + new URL(entry.url).pathname.replace(/\/$/, "")),
@@ -1067,28 +1071,28 @@ function applyAutoLayout(mode) {
 
   if (mode === "grid") {
     const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(items.length))));
-    const gapX = 28;
-    const gapY = 28;
+    const gapX = GRID_SNAP;
+    const gapY = GRID_SNAP;
     const sorted = [...items].sort((a, b) => a.title.localeCompare(b.title));
-    const colWidths = new Array(cols).fill(CARD_WIDTH);
+    const colWidths = new Array(cols).fill(ceilToGrid(CARD_WIDTH));
     const rows = Math.ceil(sorted.length / cols);
-    const rowHeights = new Array(rows).fill(CARD_EST_HEIGHT);
+    const rowHeights = new Array(rows).fill(ceilToGrid(CARD_EST_HEIGHT));
     sorted.forEach((item, idx) => {
       const sz = sizes.get(item.id);
       const col = idx % cols;
       const row = Math.floor(idx / cols);
-      colWidths[col] = Math.max(colWidths[col], sz.w);
-      rowHeights[row] = Math.max(rowHeights[row], sz.h);
+      colWidths[col] = Math.max(colWidths[col], ceilToGrid(sz.w));
+      rowHeights[row] = Math.max(rowHeights[row], ceilToGrid(sz.h));
     });
     const colX = [];
-    let accX = 60;
+    let accX = GRID_SNAP * 2;
     for (let c = 0; c < cols; ++c) { colX.push(accX); accX += colWidths[c] + gapX; }
     const rowY = [];
-    let accY = 60;
+    let accY = GRID_SNAP * 2;
     for (let r = 0; r < rows; ++r) { rowY.push(accY); accY += rowHeights[r] + gapY; }
     sorted.forEach((item, idx) => {
-      item.x = snapCoord(colX[idx % cols]);
-      item.y = snapCoord(rowY[Math.floor(idx / cols)]);
+      item.x = colX[idx % cols];
+      item.y = rowY[Math.floor(idx / cols)];
     });
     state.clusters = [];
   } else {
@@ -1103,37 +1107,41 @@ function applyAutoLayout(mode) {
     );
 
     const newClusters = [];
-    const maxRowWidth = Math.max(1240, el.viewport.clientWidth / Math.max(state.zoom, 0.7));
-    const padX = 28;
-    const padTop = 44;
-    const padBottom = 28;
-    const gapX = 28;
-    const gapY = 28;
-    let cursorX = 50;
-    let cursorY = 60;
+    const maxRowWidth = Math.max(1248, el.viewport.clientWidth / Math.max(state.zoom, 0.7));
+    const padX = GRID_SNAP;
+    const padTop = GRID_SNAP * 2;
+    const padBottom = GRID_SNAP;
+    const gapX = GRID_SNAP;
+    const gapY = GRID_SNAP;
+    const startX = GRID_SNAP * 2;
+    const startY = GRID_SNAP * 2;
+    const clusterGapX = GRID_SNAP * 2;
+    const clusterGapY = GRID_SNAP * 2;
+    let cursorX = startX;
+    let cursorY = startY;
     let rowHeight = 0;
 
     ordered.forEach((g, gi) => {
       g.items.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.title.localeCompare(b.title));
       const cols = g.items.length <= 1 ? 1 : (g.items.length <= 4 ? 2 : 3);
       const rows = Math.ceil(g.items.length / cols);
-      const colWidths = new Array(cols).fill(CARD_WIDTH);
-      const rowHeights = new Array(rows).fill(CARD_EST_HEIGHT);
+      const colWidths = new Array(cols).fill(ceilToGrid(CARD_WIDTH));
+      const rowHeights = new Array(rows).fill(ceilToGrid(CARD_EST_HEIGHT));
       g.items.forEach((item, idx) => {
         const sz = sizes.get(item.id);
         const c = idx % cols;
         const r = Math.floor(idx / cols);
-        colWidths[c] = Math.max(colWidths[c], sz.w);
-        rowHeights[r] = Math.max(rowHeights[r], sz.h);
+        colWidths[c] = Math.max(colWidths[c], ceilToGrid(sz.w));
+        rowHeights[r] = Math.max(rowHeights[r], ceilToGrid(sz.h));
       });
       const innerW = colWidths.reduce((s, w) => s + w, 0) + (cols - 1) * gapX;
       const innerH = rowHeights.reduce((s, h) => s + h, 0) + (rows - 1) * gapY;
       const cw = padX * 2 + innerW;
       const ch = padTop + padBottom + innerH;
 
-      if (cursorX > 50 && cursorX + cw > maxRowWidth) {
-        cursorX = 50;
-        cursorY += rowHeight + 56;
+      if (cursorX > startX && cursorX + cw > maxRowWidth) {
+        cursorX = startX;
+        cursorY += rowHeight + clusterGapY;
         rowHeight = 0;
       }
 
@@ -1161,7 +1169,7 @@ function applyAutoLayout(mode) {
         w: cw,
         h: ch
       });
-      cursorX += cw + 48;
+      cursorX += cw + clusterGapX;
       rowHeight = Math.max(rowHeight, ch);
     });
     state.clusters = newClusters;
@@ -1258,18 +1266,20 @@ function createGroupFromSelection() {
     maxX = Math.max(maxX, it.x + sz.w);
     maxY = Math.max(maxY, it.y + sz.h);
   }
-  const padX = 24;
-  const padTop = 40;
-  const padBottom = 24;
+  const padX = GRID_SNAP;
+  const padTop = GRID_SNAP * 2;
+  const padBottom = GRID_SNAP;
+  const gx = Math.floor((minX - padX) / GRID_SNAP) * GRID_SNAP;
+  const gy = Math.floor((minY - padTop) / GRID_SNAP) * GRID_SNAP;
   const color = CLUSTER_COLORS[state.clusters.length % CLUSTER_COLORS.length];
   state.clusters.push({
     id: "cluster-" + Date.now().toString(36),
     title: name.trim() || `Group ${state.clusters.length + 1}`,
     color,
-    x: snapCoord(minX - padX),
-    y: snapCoord(minY - padTop),
-    w: Math.max(220, snapCoord((maxX - minX) + padX * 2)),
-    h: Math.max(160, snapCoord((maxY - minY) + padTop + padBottom))
+    x: gx,
+    y: gy,
+    w: Math.max(216, ceilToGrid((maxX + padX) - gx)),
+    h: Math.max(168, ceilToGrid((maxY + padBottom) - gy))
   });
   markDirtyAndSave();
   renderCanvas(false);
@@ -2106,8 +2116,8 @@ function bindEvents() {
         pushUndo();
         interaction.moved = true;
       }
-      interaction.cluster.w = Math.max(220, snapCoord(interaction.origW + dx));
-      interaction.cluster.h = Math.max(160, snapCoord(interaction.origH + dy));
+      interaction.cluster.w = Math.max(GRID_SNAP * 9, snapCoord(interaction.origW + dx));
+      interaction.cluster.h = Math.max(GRID_SNAP * 7, snapCoord(interaction.origH + dy));
       if (interaction.node) {
         interaction.node.style.width = interaction.cluster.w + "px";
         interaction.node.style.height = interaction.cluster.h + "px";
@@ -2529,6 +2539,8 @@ function bindEvents() {
       }
       const typeLabel = kind === "photo" ? "Image" : (kind === "audio" ? "Audio" : "Video");
       const category = kind === "photo" ? "Images" : (kind === "audio" ? "Music & Audio" : "Videos & Movies");
+      const est = estimateCardSize({ url, media: [{ type: kind, url, poster: "" }], thumbnail: kind === "photo" ? url : "" });
+      const pos = findFreeCardPos(worldX - est.w / 2 + i * GRID_SNAP, worldY - GRID_SNAP * 2 + i * GRID_SNAP, est.w, est.h);
       const item = normalizeItem({
         url: url.startsWith("./") ? url : `https://local.file/${encodeURIComponent(file.name)}`,
         title: file.name,
@@ -2540,8 +2552,8 @@ function bindEvents() {
         notes: `${(file.size / (1024 * 1024)).toFixed(2)} MB · ${file.type || typeLabel}`,
         thumbnail: kind === "photo" ? url : "",
         media: [{ type: kind, url, poster: "" }],
-        x: snapCoord(worldX - CARD_WIDTH / 2 + i * 36),
-        y: snapCoord(worldY - 40 + i * 28)
+        x: pos.x,
+        y: pos.y
       });
       state.items.push(item);
       state.selectedIds = new Set([item.id]);
