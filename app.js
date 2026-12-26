@@ -1295,14 +1295,22 @@ function applyTheme(theme) {
 function applyTransform() {
   const px = Math.round(state.panX);
   const py = Math.round(state.panY);
-  // Separate unscaled translation from CSS zoom so text, borders, and SVGs stay vector-sharp at high zoom.
+  // Use CSS zoom when zooming in (>= 1x) for vector-sharp text/SVGs, and CSS transform scale when
+  // zooming out (< 1x) so browsers never clamp minimum font sizes and inflate/overlap cards.
   el.panLayer.style.transform = `translate(${px}px, ${py}px)`;
-  el.world.style.zoom = String(state.zoom);
+  if (state.zoom < 1) {
+    el.world.style.zoom = "1";
+    el.world.style.transform = `scale(${state.zoom})`;
+  } else {
+    el.world.style.transform = "";
+    el.world.style.zoom = String(state.zoom);
+  }
   let gridPx = GRID_SNAP * state.zoom;
   while (gridPx < 12) gridPx *= 2;
   el.gridBg.style.backgroundSize = `${gridPx}px ${gridPx}px`;
   el.gridBg.style.backgroundPosition = `${px}px ${py}px`;
   el.viewport.classList.toggle("zoom-compact", state.zoom < 0.5);
+  el.viewport.classList.toggle("zoom-out", state.zoom < 0.7);
   el.btnZoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
   drawMinimap();
 }
@@ -1335,6 +1343,12 @@ function renderCanvas(animate = false) {
     const dimmed = !visibleIds.has(item.id);
     const bCls = badgeClassFor(item);
     const commText = item.commercial === "yes" ? "Commercial OK" : (item.commercial === "copyleft" ? "Copyleft" : (item.commercial === "no" ? "Restricted" : "Check"));
+    const shortLicName = item.license === "None / Unlicensed" ? "Unlicensed" : item.license;
+    const shortLicText = item.commercial === "yes"
+      ? `${shortLicName} OK`
+      : (item.commercial === "copyleft"
+        ? `${shortLicName} Check`
+        : (item.commercial === "no" ? `${shortLicName} NC` : shortLicName));
     let mediaHtml = "";
     const ytId = parseYouTubeId(item.url);
     if (ytId) {
@@ -1393,7 +1407,7 @@ function renderCanvas(animate = false) {
           </div>
         </div>
         <div class="card-badges">
-          <span class="badge ${bCls}" title="${escapeHtml(commercialLabel(item.commercial))}">${escapeHtml(item.license)} &middot; ${commText}</span>
+          <span class="badge badge-license ${bCls}" title="${escapeHtml(item.license)} · ${escapeHtml(commercialLabel(item.commercial))}"><span class="badge-full">${escapeHtml(item.license)} &middot; ${commText}</span><span class="badge-short">${escapeHtml(shortLicText)}</span></span>
           <span class="badge cat">${escapeHtml(item.category)}</span>
           <span class="badge type">${escapeHtml(item.type)}</span>
           ${starsHtml}

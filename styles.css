@@ -849,6 +849,19 @@ html, body {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--muted);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.badge-license .badge-short {
+  display: none;
+}
+.canvas-viewport.zoom-out .badge-license .badge-full {
+  display: none;
+}
+.canvas-viewport.zoom-out .badge-license .badge-short {
+  display: inline;
 }
 .badge.mit { color: var(--mit-text); background: var(--mit-bg); border-color: rgba(52, 211, 153, 0.35); }
 .badge.permissive { color: var(--perm-text); background: var(--perm-bg); border-color: rgba(96, 165, 250, 0.35); }
